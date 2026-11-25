@@ -40,7 +40,9 @@ data class ResultCard(
     val detail: String = "",
     val price: String? = null,
     val rating: String? = null,
-    val navigation: String? = null
+    val navigation: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null
 )
 
 data class Picture(val base64: String, val mime: String = "image/jpeg")

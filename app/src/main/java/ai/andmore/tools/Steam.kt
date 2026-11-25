@@ -1,0 +1,136 @@
+package ai.andmore.tools
+
+import ai.andmore.agent.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonObject
+import java.math.BigDecimal
+import java.util.Currency
+import java.util.Locale
+
+class Steam(private val http: Http, private val country: String) {
+    private val base = "https://store.steampowered.com"
+    private val region = country.uppercase(Locale.ROOT).takeIf { it in Locale.getISOCountries() } ?: "HK"
+    private val profile = "https://steamcommunity.com/profiles"
+    private fun listing(id: Int) = link("$base/app/$id/", "cc" to region)
+    private fun cover(id: Int) = "https://cdn.cloudflare.steamstatic.com/steam/apps/$id/header.jpg"
+
+    suspend fun search(query: String, recent: Boolean, casual: Boolean, deals: Boolean): ToolResult {
+        if (query.isNotBlank() && !recent && !casual && !deals) {
+            val raw = http.get("$base/api/storesearch/", "term" to query, "cc" to region, "l" to "schinese")
+            if (raw.int("total") == null && raw["items"] == null) throw ServiceError("Steam 搜索响应缺少结果字段")
+            val cards = raw["items"].items().take(8).mapNotNull {
+                val item = it.fields()
+                val id = item.int("id") ?: return@mapNotNull null
+                val title = item.str("name").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                ResultCard(Kind.GAME, title, "Steam 商店", listing(id), region,
+                    item.str("tiny_image").ifBlank { cover(id) }, price = money(item["price"].fields()))
+            }
+            return ToolResult("Steam 商店", obj("store_region" to region), cards)
+        }
+        val raw = http.get("$base/search/results/", "json" to "1", "count" to "12", "category1" to "998",
+            "cc" to region, "l" to "schinese", "term" to query.takeIf(String::isNotBlank),
+            "sort_by" to "Released_DESC".takeIf { recent }, "tags" to "597".takeIf { casual },
+            "specials" to "1".takeIf { deals }, "hideprepurchase" to "1".takeIf { recent })
+        if (raw["items"] == null) throw ServiceError("Steam 商店搜索响应缺少列表")
+        val cards = raw["items"].items().take(8).mapNotNull {
+            val item = it.fields()
+            val image = item.str("logo")
+            val id = item.int("id") ?: Regex("/apps/(\\d+)/").find(image)?.groupValues?.get(1)?.toIntOrNull()
+                ?: return@mapNotNull null
+            val title = item.str("name").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            ResultCard(Kind.GAME, title, "Steam 商店", listing(id), region, image.ifBlank { cover(id) })
+        }
+        return ToolResult("Steam 商店", obj("store_region" to region, "sort" to if (recent) "release_date" else "relevance",
+            "casual_tag" to casual, "discount_filter" to deals,
+            "note" to "列表价格未返回时须通过 get_game_details 查询"), cards)
+    }
+
+    suspend fun details(id: Int): ToolResult = coroutineScope {
+        val app = async {
+            val raw = http.get("$base/api/appdetails", "appids" to id.toString(), "cc" to region, "l" to "schinese")
+            val data = raw[id.toString()].fields()["data"].fields()
+            if (data.isEmpty()) throw ServiceError("Steam 商店未返回该游戏详情，可能存在地区限制")
+            data
+        }
+        val reviews = async {
+            serviceAttempt {
+                val response = http.get("$base/appreviews/$id", "json" to "1", "num_per_page" to "1",
+                    "language" to "all", "purchase_type" to "all")
+                response["query_summary"].fields().takeIf { it.int("total_reviews") != null }
+                    ?: throw ServiceError("Steam 未返回公开评价")
+            }
+        }
+        val data = app.await()
+        val reviewResult = reviews.await()
+        val summary = reviewResult.getOrNull().fields()
+        val reviewCount = summary.int("total_reviews")
+        val positive = summary.int("total_positive")
+        val score = if (reviewCount != null && reviewCount > 0 && positive != null)
+            "${positive * 100L / reviewCount}% 好评 · $reviewCount 条" else null
+        val price = data["price_overview"].fields()
+        val amount = price.str("final_formatted").takeIf(String::isNotBlank) ?: if (data.bool("is_free") == true) "免费" else null
+        val discount = price.int("discount_percent")
+        val title = data.str("name").takeIf(String::isNotBlank) ?: throw ServiceError("Steam 未提供游戏名称")
+        val date = data["release_date"].fields().str("date")
+        val genres = data["genres"].items().map { it.fields().str("description") }.filter(String::isNotBlank)
+        val req = data["pc_requirements"].fields()
+        ToolResult("Steam 商店", obj(
+            "app_id" to id, "store_region" to region, "price" to amount, "discount_percent" to discount,
+            "initial_price" to price.str("initial_formatted").takeIf(String::isNotBlank),
+            "currency" to price.str("currency").takeIf(String::isNotBlank), "release_date" to date,
+            "genres" to arr(genres.map { kotlinx.serialization.json.JsonPrimitive(it) }),
+            "pc_minimum" to clean(req.str("minimum")).take(1_200), "pc_recommended" to clean(req.str("recommended")).take(1_200),
+            "languages" to clean(data.str("supported_languages")).take(1_000),
+            "description" to clean(data.str("short_description")).take(700),
+            "review_source" to "$base/appreviews/$id?json=1", "reviews" to score,
+            "review_error" to reviewResult.exceptionOrNull()?.let(::serviceMessage)
+        ), listOf(ResultCard(Kind.GAME, title, "Steam 商店", listing(id), listOf(region, date).filter(String::isNotBlank).joinToString(" · "),
+            data.str("header_image").ifBlank { cover(id) }, genres.joinToString(" · "),
+            amount?.let { if (discount != null && discount > 0) "$it（-$discount%）" else it }, score)))
+    }
+
+    suspend fun library(key: String, steamId: String): ToolResult = coroutineScope {
+        if (key.isBlank()) throw ServiceError("Steam Web API Key 未配置")
+        if (!steamId.matches(Regex("[0-9]{17}"))) throw ServiceError("请在设置中关联个人 SteamID64")
+        suspend fun player(method: String, vararg params: Pair<String, String>) =
+            http.get("https://api.steampowered.com/IPlayerService/$method/v1/",
+                "key" to key, "steamid" to steamId, *params)["response"].fields()
+        val recent = async { serviceAttempt { player("GetRecentlyPlayedGames", "count" to "12") } }
+        val owned = player("GetOwnedGames", "include_appinfo" to "1", "include_played_free_games" to "1")
+        val count = owned.int("game_count") ?: throw ServiceError("Steam 未返回游戏库，请检查个人资料及游戏详情权限")
+        val recentResult = recent.await()
+        val recentData = recentResult.getOrNull().fields()
+        val games = owned["games"].items().map { it.fields() }
+            .sortedByDescending { it.int("playtime_forever") ?: 0 }.take(18)
+        val cards = games.take(8).mapNotNull {
+            val id = it.int("appid") ?: return@mapNotNull null
+            ResultCard(Kind.GAME, it.str("name").ifBlank { "Steam App $id" }, "Steam 游戏库", listing(id),
+                "累计 ${it.int("playtime_forever") ?: 0} 分钟", cover(id))
+        }
+        fun gamesData(items: List<JsonObject>) = arr(items.map {
+            obj("id" to it.int("appid"), "name" to it.str("name"),
+                "minutes_total" to it.int("playtime_forever"), "minutes_recent" to it.int("playtime_2weeks"))
+        })
+        ToolResult("Steam 游戏库", obj("owned_count" to count, "games" to gamesData(games),
+            "recent_count" to recentData.int("total_count"),
+            "recent" to gamesData(recentData["games"].items().map { it.fields() }.take(12)),
+            "recent_status" to if (recentData.int("total_count") == null) "未返回游玩记录，可能受隐私设置限制" else "已查询",
+            "recent_error" to recentResult.exceptionOrNull()?.let(::serviceMessage),
+            "profile_url" to "$profile/$steamId/games/"), cards, sensitive = true)
+    }
+
+    private fun money(price: JsonObject): String? {
+        val currency = runCatching { Currency.getInstance(price.str("currency")) }.getOrNull() ?: return null
+        val end = price.int("final") ?: return null
+        val original = price.int("initial")
+        val fraction = currency.defaultFractionDigits.coerceAtLeast(0)
+        val amount = "${currency.currencyCode} ${BigDecimal.valueOf(end.toLong(), fraction).toPlainString()}"
+        return if (original != null && original > end && original > 0)
+            "$amount（-${(original - end) * 100L / original}%）" else amount
+    }
+}
+
+fun clean(raw: String): String = raw.replace(Regex("<(?:br\\s*/?|/li|/p)>", RegexOption.IGNORE_CASE), " ")
+    .replace(Regex("<[^>]+>"), "").replace("&amp;", "&").replace("&quot;", "\"")
+    .replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").trim()
