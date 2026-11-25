@@ -1,6 +1,7 @@
 package ai.andmore.ui
 
 import ai.andmore.*
+import ai.andmore.auth.CHATGPT_PROFILE
 import ai.andmore.agent.Kind
 import ai.andmore.agent.ResultCard
 import ai.andmore.agent.serviceAttempt
@@ -99,7 +100,24 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                                 Welcome(
                                     ready = state.modelReady,
                                     starter = { draft = it },
-                                    configure = { settings = "models" }
+                                    configure = {
+                                        if (state.profile.id == CHATGPT_PROFILE) {
+                                            val api = state.preferences.profiles.firstOrNull(state::profileReady)
+                                                ?: state.preferences.profiles.first()
+                                            vm.updatePreferences { it.copy(active = api.id) }
+                                        }
+                                        settings = "models"
+                                    },
+                                    chatGpt = {
+                                        if (state.chatGptAccount == null) activity.connectChatGpt()
+                                        else {
+                                            vm.updatePreferences { it.copy(active = CHATGPT_PROFILE) }
+                                            settings = "models"
+                                        }
+                                    },
+                                    signingIn = state.chatGptSigningIn,
+                                    chatGptBusy = state.chatGptBusy,
+                                    cancelSignIn = vm::cancelChatGptSignIn
                                 )
                             } else ConversationPane(state, openLink, vm::dismissError) { mapCard = it }
                         }
@@ -124,15 +142,20 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                 Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, bottom = 25.dp)) {
                     Text("切换模型", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(9.dp))
-                    state.preferences.profiles.forEach { profile ->
+                    state.modelProfiles.forEach { profile ->
                         ListItem(
                             headlineContent = { Text(profile.name) },
-                            supportingContent = { Text(profile.model.ifBlank { "未设置模型" }) },
+                            supportingContent = {
+                                val display = if (profile.id == CHATGPT_PROFILE) state.chatGptModelName else profile.model
+                                Text(display.ifBlank { "未设置模型" })
+                            },
                             leadingContent = { RadioButton(state.profile.id == profile.id, onClick = null) },
-                            trailingContent = { Text(if ("model.${profile.id}" in state.configured) "已配置" else "未配置",
+                            trailingContent = { Text(if (state.profileReady(profile)) "已配置" else "未配置",
                                 style = MaterialTheme.typography.labelMedium) },
                             modifier = Modifier.clickable {
-                                vm.updatePreferences { it.copy(active = profile.id) }; sheet = null
+                                vm.updatePreferences { it.copy(active = profile.id) }
+                                sheet = null
+                                if (profile.id == CHATGPT_PROFILE) settings = "models"
                             }
                         )
                     }
@@ -169,7 +192,8 @@ private fun ChatTop(state: UiState, history: () -> Unit, new: () -> Unit, models
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f, fill = false)) {
                 Text("Andmore AI", style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                Text(state.profile.model.ifBlank { state.profile.name }.let { if (state.modelReady) it else "${state.profile.name} · 未配置" },
+                val display = if (state.profile.id == CHATGPT_PROFILE) state.chatGptModelName else state.profile.model
+                Text(display.ifBlank { state.profile.name }.let { if (state.modelReady) it else "${state.profile.name} · 未配置" },
                     style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -181,7 +205,10 @@ private fun ChatTop(state: UiState, history: () -> Unit, new: () -> Unit, models
 }
 
 @Composable
-private fun Welcome(ready: Boolean, starter: (String) -> Unit, configure: () -> Unit) {
+private fun Welcome(
+    ready: Boolean, starter: (String) -> Unit, configure: () -> Unit, chatGpt: () -> Unit,
+    signingIn: Boolean, chatGptBusy: Boolean, cancelSignIn: () -> Unit
+) {
     val c = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
         verticalArrangement = Arrangement.Center) {
@@ -213,12 +240,18 @@ private fun Welcome(ready: Boolean, starter: (String) -> Unit, configure: () -> 
         }
         if (!ready) {
             Spacer(Modifier.height(12.dp))
+            if (signingIn) {
+                Text("在浏览器完成 ChatGPT 授权后返回此应用。", style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = cancelSignIn) { Text("取消登录") }
+            } else FilledTonalButton(onClick = chatGpt, enabled = !chatGptBusy,
+                modifier = Modifier.fillMaxWidth()) { Text("Continue with ChatGPT") }
+            Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth().clip(medium).clickable(onClick = configure)
                 .background(c.surface).border(1.dp, c.outlineVariant, medium).padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Key, null, Modifier.size(19.dp), tint = c.primary)
                 Spacer(Modifier.width(10.dp))
-                Text("配置模型以开始对话", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text("使用 API Key", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(17.dp))
             }
         }

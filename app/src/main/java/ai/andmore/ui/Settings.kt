@@ -2,12 +2,17 @@ package ai.andmore.ui
 
 import ai.andmore.*
 import ai.andmore.agent.Http
+import ai.andmore.agent.serviceAttempt
+import ai.andmore.auth.CHATGPT_PROFILE
+import ai.andmore.auth.ModelChoice
 import ai.andmore.agent.serviceMessage
 import ai.andmore.store.Memory
 import ai.andmore.store.Profile
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,6 +29,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 private val sections = linkedMapOf("models" to "模型", "plugins" to "插件", "memory" to "记忆", "permissions" to "权限")
 private val rounded = RoundedCornerShape(20.dp)
@@ -48,7 +54,7 @@ fun SettingsScreen(section: String, state: UiState, vm: AndmoreViewModel, activi
                 .padding(horizontal = 18.dp).padding(top = 13.dp, bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(13.dp)) {
                 when (section) {
-                    "models" -> ModelSettings(state, vm)
+                    "models" -> ModelSettings(state, vm, activity)
                     "plugins" -> PluginSettings(state, vm, activity)
                     "memory" -> MemorySettings(state, vm)
                     "permissions" -> PermissionSettings(state, activity)
@@ -59,17 +65,35 @@ fun SettingsScreen(section: String, state: UiState, vm: AndmoreViewModel, activi
 }
 
 @Composable
-private fun ModelSettings(state: UiState, vm: AndmoreViewModel) {
+private fun ModelSettings(state: UiState, vm: AndmoreViewModel, activity: MainActivity) {
     val profile = state.profile
-    Text("模型连接", style = MaterialTheme.typography.headlineMedium)
-    Text("选择服务，填写支持流式工具调用的模型名称。图片和屏幕分析需要模型支持视觉输入。",
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        state.preferences.profiles.forEach {
-            FilterChip(it.id == profile.id, { vm.updatePreferences { p -> p.copy(active = it.id) } }, { Text(it.name) })
-        }
+    val subscription = profile.id == CHATGPT_PROFILE
+    var lastApi by rememberSaveable {
+        mutableStateOf(if (subscription) state.preferences.profiles.firstOrNull(state::profileReady)?.id
+            ?: state.preferences.profiles.first().id else profile.id)
     }
-    key(profile.id) { ProfileForm(profile, "model.${profile.id}" in state.configured, vm) }
+    Text("模型连接", style = MaterialTheme.typography.headlineMedium)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(subscription, { vm.updatePreferences { it.copy(active = CHATGPT_PROFILE) } },
+            { Text("ChatGPT 订阅") })
+        FilterChip(!subscription, { vm.updatePreferences { it.copy(active = lastApi) } },
+            { Text("API Key") })
+    }
+    if (subscription) {
+        ChatGptSettings(state, vm, activity)
+    } else {
+        Text("选择 API 服务和模型。图片和屏幕分析需要视觉模型。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            state.preferences.profiles.forEach { apiProfile ->
+                FilterChip(apiProfile.id == profile.id, {
+                    lastApi = apiProfile.id
+                    vm.updatePreferences { p -> p.copy(active = apiProfile.id) }
+                }, { Text(apiProfile.name) })
+            }
+        }
+        key(profile.id) { ProfileForm(profile, "model.${profile.id}" in state.configured, vm) }
+    }
     Text("外观", style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         listOf("系统", "浅色", "深色").forEach { theme ->
@@ -80,22 +104,153 @@ private fun ModelSettings(state: UiState, vm: AndmoreViewModel) {
 }
 
 @Composable
+private fun ChatGptSettings(state: UiState, vm: AndmoreViewModel, activity: MainActivity) {
+    val selected = state.chatGptAccount
+    var accountMenu by remember { mutableStateOf(false) }
+    var askSignOut by remember { mutableStateOf(false) }
+    LaunchedEffect(selected?.clientId, selected?.planAllowed) {
+        if (selected?.planAllowed == true && state.chatGptModelOwner != selected.clientId) vm.reloadChatGptModels()
+    }
+    SectionBox {
+        Text("ChatGPT 账号", style = MaterialTheme.typography.titleMedium)
+        Text("授权后，符合条件的模型请求会计入你的 ChatGPT 套餐。", style = MaterialTheme.typography.bodyMedium)
+        Box {
+            if (state.chatGptIdentities.isNotEmpty()) {
+                OutlinedButton(onClick = { accountMenu = true }, enabled = !state.chatGptBusy) {
+                    Text(selected?.label ?: "选择已保存的账号", modifier = Modifier.weight(1f, fill = false))
+                    Icon(Icons.Outlined.ExpandMore, "展开账号列表")
+                }
+            }
+            DropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
+                state.chatGptIdentities.forEach { entry ->
+                    DropdownMenuItem(text = { Text(entry.label) }, onClick = {
+                        accountMenu = false
+                        if (entry.signedIn) vm.selectChatGptAccount(entry.clientId) else activity.connectChatGpt(entry.clientId)
+                    })
+                }
+            }
+        }
+        if (state.chatGptSigningIn) {
+            Text("请在系统浏览器完成授权，然后返回 Andmore AI。", style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = vm::cancelChatGptSignIn) { Text("取消登录") }
+        } else {
+            when {
+                selected == null -> Button(onClick = { activity.connectChatGpt() }, enabled = !state.chatGptBusy) {
+                    Text("Continue with ChatGPT")
+                }
+                !selected.signedIn -> Button(onClick = { activity.connectChatGpt(selected.clientId) }, enabled = !state.chatGptBusy) {
+                    Text("Continue with ChatGPT")
+                }
+                !selected.planAllowed -> {
+                    Text("已登录 · 套餐调用未授权", style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = { activity.connectChatGpt(selected.clientId) }, enabled = !state.chatGptBusy) {
+                        Text("重新授权")
+                    }
+                }
+                else -> {
+                    Text("已连接 ChatGPT 套餐", style = MaterialTheme.typography.bodyMedium)
+                    ModelPicker(state.chatGptModels, selected.model, !state.chatGptBusy,
+                        selectedLabel = state.chatGptModelName, onPick = vm::selectChatGptModel)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = vm::reloadChatGptModels,
+                            enabled = !state.chatGptBusy && !state.chatGptCatalogLoading) {
+                            Text(if (state.chatGptBusy || state.chatGptCatalogLoading) "正在读取模型…" else "刷新模型")
+                        }
+                        TextButton(onClick = { activity.connectChatGpt(selected.clientId) }, enabled = !state.chatGptBusy) {
+                            Text("重新授权")
+                        }
+                    }
+                    TextButton(onClick = { activity.openFromUser("https://chatgpt.com/settings/usage") }) {
+                        Text("查看 ChatGPT 用量")
+                    }
+                }
+            }
+            if (selected != null) TextButton(onClick = { activity.connectChatGpt() }, enabled = !state.chatGptBusy) {
+                Text("添加 ChatGPT 账号")
+            }
+            if (selected?.signedIn == true) TextButton(onClick = { askSignOut = true }, enabled = !state.chatGptBusy) {
+                Text("退出 ChatGPT")
+            }
+        }
+    }
+    if (askSignOut && selected != null) {
+        AlertDialog(onDismissRequest = { askSignOut = false }, title = { Text("退出当前 ChatGPT 账号？") },
+            confirmButton = { TextButton(onClick = { askSignOut = false; vm.signOutChatGpt(selected.clientId) }) { Text("退出") } },
+            dismissButton = { TextButton(onClick = { askSignOut = false }) { Text("取消") } })
+    }
+}
+
+@Composable
+internal fun ModelPicker(options: List<ModelChoice>, selected: String, enabled: Boolean,
+                         selectedLabel: String = "", onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val summary = selectedLabel.ifBlank { options.firstOrNull { it.id == selected }?.label ?: selected }
+    OutlinedButton(onClick = { query = ""; open = true }, enabled = enabled && options.isNotEmpty(),
+        modifier = Modifier.fillMaxWidth()) {
+        Text(summary.ifBlank { "选择模型" }, modifier = Modifier.weight(1f), maxLines = 2)
+        Icon(Icons.Outlined.ExpandMore, "展开模型列表")
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("选择调用的模型") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (options.size > 12) OutlinedTextField(query, { query = it }, label = { Text("搜索模型") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                val filtered = options.filter { it.label.contains(query, true) || it.id.contains(query, true) }
+                if (filtered.isEmpty()) Text("没有匹配的模型")
+                else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                    items(filtered, key = { it.id }) { option ->
+                        ListItem(
+                            headlineContent = { Text(option.label) },
+                            supportingContent = if (option.id != option.label) ({ Text(option.id) }) else null,
+                            leadingContent = { RadioButton(option.id == selected, onClick = null) },
+                            modifier = Modifier.clickable { onPick(option.id); open = false }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } }
+    )
+}
+
+@Composable
 private fun ProfileForm(profile: Profile, hasKey: Boolean, vm: AndmoreViewModel) {
     var base by rememberSaveable(profile.id) { mutableStateOf(profile.base) }
     var model by rememberSaveable(profile.id) { mutableStateOf(profile.model) }
     var apiKey by remember { mutableStateOf("") }
     var remove by remember { mutableStateOf(false) }
+    var available by remember { mutableStateOf<List<ModelChoice>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     SectionBox {
         StatusText(if (hasKey && profile.base.isNotBlank() && profile.model.isNotBlank()) "已配置" else "未配置")
-        OutlinedTextField(base, { base = it }, label = { Text("API Base URL") }, modifier = Modifier.fillMaxWidth(),
-            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        OutlinedTextField(base, { base = it; available = emptyList() }, label = { Text("API Base URL") }, modifier = Modifier.fillMaxWidth(),
+            enabled = !loading, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
         OutlinedTextField(model, { model = it }, label = { Text("模型名称") }, modifier = Modifier.fillMaxWidth(),
             singleLine = true)
-        OutlinedTextField(apiKey, { apiKey = it }, label = { Text(if (hasKey) "输入以替换 API Key" else "API Key") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(),
+        OutlinedTextField(apiKey, { apiKey = it; available = emptyList() }, label = { Text(if (hasKey) "输入以替换 API Key" else "API Key") },
+            modifier = Modifier.fillMaxWidth(), enabled = !loading, singleLine = true, visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+        if (available.isNotEmpty()) ModelPicker(available, model, !loading) { model = it }
+        TextButton(onClick = {
+            val address = base
+            val credential = apiKey
+            loading = true
+            scope.launch {
+                try {
+                    serviceAttempt { vm.loadApiModels(profile, address, credential) }
+                        .onSuccess { models -> available = models }
+                        .onFailure { vm.notice(serviceMessage(it)) }
+                } finally { loading = false }
+            }
+        }, enabled = !loading && base.isNotBlank() && (apiKey.isNotBlank() || hasKey)) {
+            Text(if (loading) "正在读取模型…" else "查询可用模型")
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = base.isNotBlank() && model.isNotBlank(), onClick = {
+            Button(enabled = !loading && base.isNotBlank() && model.isNotBlank(), onClick = {
                 vm.saveProfile(profile.copy(base = base.trim(), model = model.trim()), apiKey)
                 apiKey = ""
             }) { Text("保存模型") }
