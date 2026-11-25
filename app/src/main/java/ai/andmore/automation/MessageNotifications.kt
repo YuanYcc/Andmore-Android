@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -71,7 +72,7 @@ class MessageNotifications : NotificationListenerService() {
             if (sbn.packageName !in platformNames || sbn.isOngoing || sbn.notification.flags and
                 Notification.FLAG_GROUP_SUMMARY != 0) return null
             val n = sbn.notification
-            val style = Notification.MessagingStyle.extractMessagingStyleFromNotification(n)
+            val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
             val latest = style?.messages?.lastOrNull()
             val sender = latest?.senderPerson?.name?.toString()
                 ?: n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
@@ -101,7 +102,7 @@ class MessageNotifications : NotificationListenerService() {
         internal suspend fun prepareReply(item: IncomingMessage, text: String): (suspend () -> Unit)? =
             withContext(Dispatchers.Main.immediate) {
                 val n = matching(item)?.notification ?: return@withContext null
-                val style = Notification.MessagingStyle.extractMessagingStyleFromNotification(n) ?: return@withContext null
+                val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) ?: return@withContext null
                 if (style.messages.lastOrNull()?.senderPerson?.name?.toString()?.trim() != item.sender) return@withContext null
                 val action = n.actions.orEmpty().singleOrNull { a ->
                     a.actionIntent.creatorPackage == item.pkg &&

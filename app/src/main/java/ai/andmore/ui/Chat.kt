@@ -2,6 +2,7 @@ package ai.andmore.ui
 
 import ai.andmore.*
 import ai.andmore.auth.CHATGPT_PROFILE
+import ai.andmore.automation.AutomationReport
 import ai.andmore.agent.Kind
 import ai.andmore.agent.ResultCard
 import ai.andmore.agent.serviceAttempt
@@ -56,6 +57,9 @@ private val medium = RoundedCornerShape(19.dp)
 @Composable
 fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val automation by vm.automation.collectAsStateWithLifecycle()
+    val latestAutomation = automation.reports.firstOrNull()?.takeIf { it.timestamp >= state.conversation.updated ||
+        state.conversation.turns.isEmpty() }
     val projection by vm.projection.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -96,7 +100,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                         if (projection.active || state.screenAnswer.isNotBlank() || state.screenError != null)
                             ScreenStatus(state, projection, { sheet = "screen" }, { vm.stopScreen(activity) })
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            if (state.conversation.turns.isEmpty()) {
+                            if (state.conversation.turns.isEmpty() && latestAutomation == null) {
                                 Welcome(
                                     ready = state.modelReady,
                                     starter = { draft = it },
@@ -119,7 +123,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                                     chatGptBusy = state.chatGptBusy,
                                     cancelSignIn = vm::cancelChatGptSignIn
                                 )
-                            } else ConversationPane(state, openLink, vm::dismissError) { mapCard = it }
+                            } else ConversationPane(state, openLink, vm::dismissError, latestAutomation) { mapCard = it }
                         }
                         Composer(draft, { draft = it }, state, projection, {
                             pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -386,10 +390,10 @@ private fun ScreenSheet(state: UiState, projection: ProjectionState, activity: M
 
 @Composable
 private fun ConversationPane(state: UiState, open: (String) -> Unit, dismiss: () -> Unit,
-                             preview: (ResultCard) -> Unit) {
+                             automation: AutomationReport?, preview: (ResultCard) -> Unit) {
     val position = rememberLazyListState()
     val atBottom = !position.canScrollForward
-    LaunchedEffect(state.conversation.turns.size, state.streaming.length, state.runningTools.size, state.cards.size) {
+    LaunchedEffect(state.conversation.turns.size, state.streaming.length, state.runningTools.size, state.cards.size, automation?.id) {
         if (atBottom || state.streaming.length == 1 || state.conversation.turns.lastOrNull()?.role == "user") {
             val last = position.layoutInfo.totalItemsCount - 1
             if (last >= 0) position.scrollToItem(last)
@@ -411,6 +415,10 @@ private fun ConversationPane(state: UiState, open: (String) -> Unit, dismiss: ()
                 Text(state.error, Modifier.weight(1f).padding(vertical = 9.dp), color = MaterialTheme.colorScheme.onErrorContainer)
                 IconButton(onClick = dismiss) { Icon(Icons.Outlined.Close, "关闭提示") }
             }
+        }
+        if (!state.busy && automation != null) item("automation") {
+            TurnBubble(Turn(role = "assistant", text = "自动任务 · ${automation.title}\n\n${automation.text}",
+                usage = automation.usage, failure = automation.failure), open, preview)
         }
         item("bottom") { Spacer(Modifier.height(4.dp)) }
     }

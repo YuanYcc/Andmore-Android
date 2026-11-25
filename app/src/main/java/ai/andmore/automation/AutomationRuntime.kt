@@ -95,12 +95,13 @@ internal object AutomationRuntime {
         state.queue.filter { it.phase != MessagePhase.INBOX }.forEach { enqueueTask(context, it) }
     }
 
-    fun approvals(context: Context, tail: Boolean = false) = kickInbox(context, read(context), tail)
+    fun approvals(context: Context, tail: Boolean = false, minimumDelay: Long = 0) =
+        kickInbox(context, read(context), tail, minimumDelay)
 
-    private fun kickInbox(context: Context, state: AutomationState, tail: Boolean = false) {
+    private fun kickInbox(context: Context, state: AutomationState, tail: Boolean = false, minimumDelay: Long = 0) {
         val next = state.queue.filter { it.phase == MessagePhase.INBOX }.mapNotNull { it.approveAt }.minOrNull() ?: return
         if (!state.settings.enabled) return
-        val delay = (next - System.currentTimeMillis()).coerceAtLeast(if (tail) 1_500L else 0L)
+        val delay = (next - System.currentTimeMillis()).coerceAtLeast(maxOf(minimumDelay, if (tail) 1_500L else 0L))
         val request = OneTimeWorkRequestBuilder<InboxWorker>()
             .setInitialDelay(delay, TimeUnit.MILLISECONDS).addTag(TAG).build()
         WorkManager.getInstance(context).enqueueUniqueWork(INBOX,
@@ -139,7 +140,8 @@ internal object AutomationRuntime {
 class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (!AutomationRuntime.execution.tryLock()) {
-            // 任务运行期间只留队列。任务结束会接管后续检查。
+            // 当前任务仍在运行，本轮不读取消息也不发起模型请求。
+            AutomationRuntime.approvals(applicationContext, tail = true, minimumDelay = BATCH_DELAY)
             return@withContext Result.success()
         }
         try {

@@ -2,6 +2,7 @@ package ai.andmore
 
 import ai.andmore.agent.*
 import ai.andmore.auth.*
+import ai.andmore.automation.*
 import ai.andmore.device.*
 import ai.andmore.store.*
 import ai.andmore.tools.*
@@ -41,6 +42,8 @@ data class UiState(
     val link: LinkConfirmation? = null,
     val locationAllowed: Boolean = false,
     val notificationsAllowed: Boolean = false,
+    val automationNotificationAccess: Boolean = false,
+    val automationScreenAccess: Boolean = false,
     val screenAnswer: String = "",
     val screenError: String? = null,
     val chatGptIdentities: List<ChatGptIdentity> = emptyList(),
@@ -97,6 +100,8 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private val mutable = MutableStateFlow(UiState())
     val state = mutable.asStateFlow()
     val projection = ProjectionService.state
+    val automation = AutomationRuntime.state
+    val automationTier = AutomationRuntime.activeTier
     private val ui = Handler(Looper.getMainLooper())
     private val writes = Channel<() -> Unit>(Channel.UNLIMITED)
     private val foreground = MutableStateFlow(true)
@@ -154,7 +159,59 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         val location = PhoneLocation(context).permitted()
         val notices = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
-        mutable.update { it.copy(locationAllowed = location, notificationsAllowed = notices) }
+        mutable.update { it.copy(locationAllowed = location, notificationsAllowed = notices,
+            automationNotificationAccess = MessageNotifications.accessGranted(context),
+            automationScreenAccess = ConversationAccessibility.attached != null) }
+    }
+
+    fun recoverAutomation() {
+        viewModelScope.launch(Dispatchers.IO) {
+            serviceAttempt { AutomationRuntime.recover(context) }
+                .onFailure { notice(serviceMessage(it)) }
+        }
+    }
+
+    fun saveAutomation(settings: AutomationSettings) {
+        if (settings.enabled && (settings.apps.isEmpty() || settings.luna.isBlank() || settings.instruction.isBlank())) {
+            notice("启用前请设置至少一个 App、Luna 模型和任务说明")
+            return
+        }
+        if (settings.enabled && settings.sendReplies && settings.namedContacts().isEmpty()) {
+            notice("自动发送需要设置明确的联系人名单")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            serviceAttempt { AutomationRuntime.saveSettings(context, settings) }
+                .onSuccess { notice("已保存自动任务设置") }
+                .onFailure { notice(serviceMessage(it)) }
+        }
+    }
+
+    fun approveAutomation(id: String, edited: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            serviceAttempt { AutomationRuntime.approve(context, id, edited) }
+                .onFailure { notice(serviceMessage(it)) }
+        }
+    }
+
+    fun discardAutomation(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            serviceAttempt { AutomationRuntime.discard(context, id) }
+                .onFailure { notice(serviceMessage(it)) }
+        }
+    }
+
+    suspend fun checkAutomationModels(settings: AutomationSettings): String {
+        val choices = if (settings.profileId == CHATGPT_PROFILE) {
+            chatGptAccounts.catalog(settings.accountId ?: throw ServiceError("请先登录并授权 ChatGPT 订阅"))
+        } else {
+            val profile = state.value.preferences.profiles.firstOrNull { it.id == settings.profileId }
+                ?: throw ServiceError("找不到对应的 API 配置")
+            loadApiModels(profile, profile.base, "")
+        }
+        val missing = Tier.entries.map(settings::model).filter { model -> choices.none { it.id == model } }
+        return if (missing.isEmpty()) "三档模型均出现在当前服务的目录中"
+        else "目录中未找到：${missing.map { it.ifBlank { "未填写" } }.joinToString("、")}"
     }
 
     fun foreground(value: Boolean) { foreground.value = value }

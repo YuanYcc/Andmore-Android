@@ -10,6 +10,7 @@ import ai.andmore.store.Memory
 import ai.andmore.store.Profile
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-private val sections = linkedMapOf("models" to "模型", "plugins" to "插件", "memory" to "记忆", "permissions" to "权限")
+private val sections = linkedMapOf("models" to "模型", "plugins" to "插件", "memory" to "记忆", "permissions" to "权限", "automation" to "自动任务")
 private val rounded = RoundedCornerShape(20.dp)
 
 @Composable
@@ -43,7 +44,7 @@ fun SettingsScreen(section: String, state: UiState, vm: AndmoreViewModel, activi
             IconButton(onClick = close) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回对话") }
             Text("设置", style = MaterialTheme.typography.titleLarge)
         }
-        Row(Modifier.widthIn(max = 850.dp).fillMaxWidth().padding(horizontal = 16.dp),
+        Row(Modifier.widthIn(max = 850.dp).fillMaxWidth().padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             sections.forEach { (id, title) ->
                 FilterChip(selected = id == section, onClick = { navigate(id) }, label = { Text(title) })
@@ -58,6 +59,7 @@ fun SettingsScreen(section: String, state: UiState, vm: AndmoreViewModel, activi
                     "plugins" -> PluginSettings(state, vm, activity)
                     "memory" -> MemorySettings(state, vm)
                     "permissions" -> PermissionSettings(state, activity)
+                    "automation" -> AutomationSettingsScreen(state, vm, activity)
                 }
             }
         }
