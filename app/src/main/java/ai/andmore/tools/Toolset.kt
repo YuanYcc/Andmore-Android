@@ -21,7 +21,7 @@ private fun schema(vararg fields: Pair<String, JsonObject>, required: List<Strin
     obj("type" to "object", "properties" to obj(*fields), "required" to arr(required.map(::JsonPrimitive)).takeIf { it.isNotEmpty() })
 
 class Toolset(
-    private val device: DeviceActions, config: ServiceConfig, private val model: ModelConfig,
+    private val device: DeviceActions, private val config: ServiceConfig, private val model: ModelConfig,
     private val models: Models, http: Http
 ) {
     private val prefs = config.preferences

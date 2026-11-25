@@ -129,13 +129,19 @@ class MainActivity : ComponentActivity(), DeviceActions {
 
     override suspend fun screenshot(): Picture {
         val previous = ProjectionService.frame.value?.sequence ?: -1
-        if (!ProjectionService.state.value.active) {
-            vm.notice("授权后请在 5 秒内切换到要分析的页面")
-            beginProjection(false)
+        val wasActive = ProjectionService.state.value.active
+        try {
+            if (!wasActive) {
+                vm.notice("授权后请在 5 秒内切换到要分析的页面")
+                beginProjection(false)
+            }
+            return withTimeoutOrNull(16_000) {
+                ProjectionService.frame.first { it != null && it.sequence > previous }?.picture
+            } ?: throw ServiceError(ProjectionService.state.value.error ?: "未取得新画面，请重新截图")
+        } finally {
+            if (!wasActive && ProjectionService.state.value.active && !ProjectionService.state.value.continuous)
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) { stopProjection() }
         }
-        return withTimeoutOrNull(16_000) {
-            ProjectionService.frame.first { it != null && it.sequence > previous }?.picture
-        } ?: throw ServiceError(ProjectionService.state.value.error ?: "未取得新画面，请重新截图")
     }
 
     suspend fun startContinuous() {

@@ -3,7 +3,6 @@ package ai.andmore.device
 import ai.andmore.R
 import ai.andmore.agent.Picture
 import android.app.*
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -49,6 +48,10 @@ class ProjectionService : Service() {
     private var continuous = false
     private var warmup = 0L
     private var lastFrame = 0L
+    private var pendingFrame: Picture? = null // 仅在采集线程使用。
+    private val publishWarmFrame = Runnable {
+        if (running && !stopping && pendingFrame != null) publish(checkNotNull(pendingFrame))
+    }
     private val singleDeadline = Runnable {
         if (running && !continuous) finish("未获取到可用画面，请切换到允许截图的页面")
     }
@@ -89,6 +92,7 @@ class ProjectionService : Service() {
             mutableFrame.value = null
             resize(bounds.width(), bounds.height())
             mutableState.value = ProjectionState(true, continuous)
+            handler.postAtTime(publishWarmFrame, android.os.SystemClock.uptimeMillis() + if (continuous) 2_000 else 5_000)
             if (!continuous) main.postDelayed(singleDeadline, 14_000)
         } catch (_: Exception) {
             finish("系统无法开始屏幕共享，请重新授权")
@@ -120,7 +124,9 @@ class ProjectionService : Service() {
         try {
             source.acquireLatestImage()?.use { image ->
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (!running || stopping || now < warmup || (continuous && now - lastFrame < 2_500)) return
+                if (!running || stopping) return
+                val gap = if (continuous && now >= warmup) 2_500 else 350
+                if (lastFrame != 0L && now - lastFrame < gap && (continuous || now < warmup)) return
                 // 系统保护内容仍保持遮罩。统一回收位图，截图全程留在内存。
                 val plane = image.planes.first()
                 val strideWidth = plane.rowStride / plane.pixelStride
@@ -133,11 +139,8 @@ class ProjectionService : Service() {
                         cropped.compress(Bitmap.CompressFormat.JPEG, 78, bytes)
                         val data = Picture(Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
                         lastFrame = now
-                        main.post {
-                            if (!running || stopping) return@post
-                            mutableFrame.value = ScreenFrame(nextSequence.incrementAndGet(), data)
-                            if (!continuous) finish(keepFrame = true)
-                        }
+                        pendingFrame = data
+                        if (now >= warmup) publish(data)
                     } finally {
                         if (cropped !== padded) cropped.recycle()
                     }
@@ -147,6 +150,15 @@ class ProjectionService : Service() {
             }
         } catch (_: IllegalStateException) {
             // 旋转或停止时，ImageReader 可能在读取前关闭。
+        }
+    }
+
+    private fun publish(data: Picture) {
+        pendingFrame = null
+        main.post {
+            if (!running || stopping) return@post
+            mutableFrame.value = ScreenFrame(nextSequence.incrementAndGet(), data)
+            if (!continuous) finish(keepFrame = true)
         }
     }
 
@@ -168,6 +180,8 @@ class ProjectionService : Service() {
         stopping = true
         running = false
         main.removeCallbacks(singleDeadline)
+        handler.removeCallbacks(publishWarmFrame)
+        handler.post { pendingFrame = null }
         if (!keepFrame) mutableFrame.value = null
         display?.release()
         display = null

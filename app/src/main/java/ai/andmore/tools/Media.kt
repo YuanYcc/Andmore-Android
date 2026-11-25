@@ -63,7 +63,7 @@ class Media(
         ToolResult("影音平台", obj("platforms" to obj(*statuses),
             "filter" to "关键词和剧透过滤只依据索引或平台返回的标题和简介"),
             (cards + fallbacks).take(18), error = if (results.values.all { it.isFailure }) "选中的平台查询均不可用，请查看配置状态或使用跳转链接" else null,
-            live = cards.any { it.kind == Kind.LIVE && live || it.kind == Kind.VIDEO && it.source != "哔哩哔哩 · Brave 索引" })
+            live = results.any { (platform, result) -> platform != "bilibili" && result.isSuccess })
     }
 
     private suspend fun youtube(q: MediaQuery, live: Boolean): List<ResultCard> {

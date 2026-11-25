@@ -46,6 +46,17 @@ class Http(
         }
     }
 
+    suspend fun image(url: HttpUrl): ByteArray = repeatRead(true) {
+        consume(request(url, "GET", null, emptyMap())) { source ->
+            if (source.request(2_000_001)) throw ServiceError("地图图像超过大小限制")
+            source.readByteArray().also { bytes ->
+                val png = bytes.size > 8 && bytes[0].toInt() and 0xff == 0x89 && bytes[1] == 0x50.toByte()
+                val jpg = bytes.size > 2 && bytes[0].toInt() and 0xff == 0xff && bytes[1].toInt() and 0xff == 0xd8
+                if (!png && !jpg) throw ServiceError("地图服务未返回图像，请检查静态地图 API 与配额")
+            }
+        }
+    }
+
     suspend fun stream(url: HttpUrl, body: JsonObject, headers: Map<String, String>, onEvent: (String) -> Unit) {
         // 流已经返回数据时不重放，避免重复显示或重复计费。
         consume(request(url, "POST", body, headers)) { source ->
