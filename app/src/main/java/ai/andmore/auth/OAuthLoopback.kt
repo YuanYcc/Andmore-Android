@@ -40,15 +40,30 @@ internal class OAuthLoopback(private val state: String, private val registeredId
     }
 
     private fun target(socket: Socket): String? {
-        val line = StringBuilder()
         val input = socket.getInputStream().buffered()
-        while (line.length < 12_288) {
-            val byte = input.read()
-            if (byte == -1 || byte == '\n'.code) break
-            line.append(byte.toChar())
+        var remaining = 24_576
+        fun line(limit: Int): String? {
+            val result = StringBuilder()
+            while (result.length < limit && remaining-- > 0) {
+                val byte = input.read()
+                if (byte == -1) return null
+                if (byte == '\n'.code) return result.toString().trimEnd('\r')
+                result.append(byte.toChar())
+            }
+            return null
         }
-        val parts = line.toString().trimEnd('\r').split(' ')
+        val parts = line(12_288)?.split(' ') ?: return null
         if (parts.size != 3 || parts[0] != "GET" || !parts[2].startsWith("HTTP/1.")) return null
+        var host: String? = null
+        while (true) {
+            val header = line(8_192) ?: return null
+            if (header.isEmpty()) break
+            if (header.substringBefore(':').equals("host", ignoreCase = true)) {
+                if (host != null) return null
+                host = header.substringAfter(':').trim()
+            }
+        }
+        if (host != "127.0.0.1:${server.localPort}") return null
         return parts[1]
     }
 

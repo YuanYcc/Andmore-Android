@@ -1,6 +1,7 @@
 package ai.andmore
 
 import ai.andmore.agent.*
+import ai.andmore.auth.CHATGPT_NAME
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -99,4 +100,58 @@ class StreamingTest {
         assertTrue(serviceAttempt { session.next {} }.exceptionOrNull() is ServiceError)
         assertTrue(runCatching { Http.endpoint("http://localhost/v1") }.exceptionOrNull() is ServiceError)
     }
+
+    @Test
+    fun chatGptUsesSelectedModelAndReplaysNamespacedToolResults() = fixture { server, http ->
+        server.enqueue(stream(
+            """{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"rs_fixture","encrypted_content":"opaque"},{"type":"function_call","namespace":"andmore","name":"get_local_time","call_id":"call_fixture","arguments":"{}"}]}}"""
+        ))
+        server.enqueue(stream(
+            """{"type":"response.output_text.delta","delta":"现在"}""",
+            """{"type":"response.output_text.delta","delta":"是九点"}""",
+            """{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"现在是九点"}]}]}}"""
+        ))
+        var tokenCalls = 0
+        val model = ModelConfig(CHATGPT_NAME, server.url("/v1").toString(), "", "selected-model") { "token-${++tokenCalls}" }
+        val tool = Tool("get_local_time", "时间", "查询时间", obj("type" to "object"), emptySet(), "测试") {
+            ToolResult("测试时钟")
+        }
+        val session = StreamingModels(http).session(model, "instructions",
+            listOf(Message("user", "图片", Picture("YQ=="))), listOf(tool))
+        val call = session.next {}.single()
+        assertEquals("get_local_time", call.name)
+        session.returnResults(listOf(call to ToolResult("测试时钟", obj("hour" to 9))))
+        val text = StringBuilder()
+        assertTrue(session.next { text.append(it) }.isEmpty())
+        assertEquals("现在是九点", text.toString())
+        val initial = server.takeRequest()
+        assertEquals("/v1/responses", initial.path)
+        assertEquals("Bearer token-1", initial.getHeader("Authorization"))
+        val body = jsonObject(initial.body.readUtf8())
+        assertEquals("selected-model", body.str("model"))
+        assertEquals(false, body.bool("store"))
+        assertEquals(true, body.bool("stream"))
+        assertEquals("namespace", body["tools"].items().single().fields().str("type"))
+        assertTrue(body.toString().contains("input_image"))
+        val followup = server.takeRequest()
+        assertEquals("Bearer token-2", followup.getHeader("Authorization"))
+        val input = jsonObject(followup.body.readUtf8())["input"].items().map { it.fields() }
+        assertTrue(input.any { it.str("encrypted_content") == "opaque" })
+        assertEquals("call_fixture", input.last().str("call_id"))
+        assertEquals("function_call_output", input.last().str("type"))
+    }
+
+    @Test
+    fun apiModelCatalogListsSelectableIdsWithProviderHeaders() = fixture { server, http ->
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"one"},{"id":"two"},{"id":"one"}]}"""))
+        val open = apiModels(http, "兼容", server.url("/v1/chat/completions").toString(), "fixture")
+        assertEquals(listOf("one", "two"), open.map { it.id })
+        assertEquals("/v1/models", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setBody("""{"models":[{"name":"models/gemini-fixture","displayName":"Gemini","supportedGenerationMethods":["generateContent"]},{"name":"models/embedding","supportedGenerationMethods":["embedContent"]}]}"""))
+        val google = apiModels(http, "Gemini", server.url("/v1beta").toString(), "fixture")
+        assertEquals(listOf("gemini-fixture"), google.map { it.id })
+        assertEquals("fixture", server.takeRequest().getHeader("x-goog-api-key"))
+    }
+
 }
