@@ -9,13 +9,12 @@ internal class ChatGptResponses(
     messages: List<Message>, tools: List<Tool>
 ) : ModelSession {
     private val transcript = messages.mapTo(mutableListOf()) { message ->
-        val textType = if (message.role == "assistant") "output_text" else "input_text"
-        val parts = listOfNotNull(
-            obj("type" to textType, "text" to message.text),
-            message.picture?.let { obj("type" to "input_image", "detail" to "auto",
-                "image_url" to "data:${it.mime};base64,${it.base64}") }
-        )
-        obj("role" to message.role, "content" to arr(parts))
+        val content = message.picture?.let { picture ->
+            arr(listOf(obj("type" to "input_text", "text" to message.text),
+                obj("type" to "input_image", "detail" to "auto",
+                    "image_url" to "data:${picture.mime};base64,${picture.base64}")))
+        } ?: JsonPrimitive(message.text)
+        obj("role" to message.role, "content" to content)
     }
     // 订阅预览接口要求本地函数在 namespace 内声明。
     private val declarations = if (tools.isEmpty()) null else arr(listOf(obj(
