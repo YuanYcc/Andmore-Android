@@ -2,6 +2,7 @@ package ai.andmore.store
 
 import ai.andmore.agent.*
 import ai.andmore.auth.ChatGptAccount
+import ai.andmore.automation.AutomationState
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -108,6 +109,10 @@ class LocalStore(context: Context) {
     fun saveChatGptAccounts(accounts: List<ChatGptAccount>) {
         write("chatgpt.accounts", json.encodeToString(accounts), durable = true)
     }
+
+    fun automation() = read("automation")?.let { json.decodeFromString<AutomationState>(it) } ?: AutomationState()
+    fun saveAutomation(state: AutomationState) =
+        write("automation", json.encodeToString(AutomationState.serializer(), state), durable = true)
 
     fun secret(name: String) = read("key.$name").orEmpty()
     fun setSecret(name: String, value: String) = write("key.$name", value.trim().ifBlank { null })
