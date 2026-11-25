@@ -87,10 +87,11 @@ val plugins = listOf(
 
 class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private val context get() = getApplication<Application>()
-    private val store by lazy { LocalStore(context) }
-    private val http = Http()
-    private val models = StreamingModels(http)
-    private val chatGptAccounts by lazy { ChatGptAccounts(store, ChatGptAuthorization(http)) }
+    private val services by lazy { AppServices.of(context) }
+    private val store get() = services.store
+    private val http get() = services.http
+    private val models get() = services.models
+    private val chatGptAccounts get() = services.accounts
     private var chatGptJob: Job? = null
     private var chatGptRefresh: Job? = null
     private val mutable = MutableStateFlow(UiState())
