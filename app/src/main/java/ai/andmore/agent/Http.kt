@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -34,6 +35,16 @@ class Http(
     suspend fun post(url: String, body: JsonObject, headers: Map<String, String> = emptyMap(),
                      retry: Boolean = false): JsonObject =
         jsonObject(fetch("POST", endpoint(url), body, headers, retry))
+
+    suspend fun postForm(url: String, vararg fields: Pair<String, String>): JsonObject {
+        val body = FormBody.Builder().apply { fields.forEach { (name, value) -> add(name, value) } }.build()
+        val request = Request.Builder().url(endpoint(url)).post(body).build()
+        return consume(request, oauthErrors = true) { source ->
+            if (source.request(100_001)) throw ServiceError("授权响应超过大小限制")
+            val raw = source.readUtf8()
+            if (raw.isBlank()) obj() else jsonObject(raw)
+        }
+    }
 
     private suspend fun fetch(method: String, url: HttpUrl, body: JsonObject? = null,
                               headers: Map<String, String> = emptyMap(), retry: Boolean = method == "GET"): String {
@@ -81,7 +92,9 @@ class Http(
         return builder.method(method, body?.toString()?.toRequestBody("application/json".toMediaType())).build()
     }
 
-    private suspend fun <T> consume(request: Request, read: (BufferedSource) -> T): T =
+    private suspend fun <T> consume(
+        request: Request, oauthErrors: Boolean = false, read: (BufferedSource) -> T
+    ): T =
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -92,7 +105,12 @@ class Http(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            if (!it.isSuccessful) throw HttpStatus(it.code)
+                            if (!it.isSuccessful) {
+                                val reason = if (oauthErrors) runCatching {
+                                    jsonObject(it.peekBody(4_096).string()).str("error")
+                                }.getOrNull() else null
+                                throw HttpStatus(it.code, reason == "invalid_grant")
+                            }
                             val value = read(it.body?.source() ?: throw ServiceError("服务返回空响应"))
                             if (continuation.isActive) continuation.resume(value)
                         } catch (e: Exception) {
@@ -127,7 +145,7 @@ class Http(
     }
 }
 
-class HttpStatus(val code: Int) : Exception()
+class HttpStatus(val code: Int, val invalidGrant: Boolean = false) : Exception()
 
 fun serviceMessage(e: Throwable): String = when (e) {
     is ServiceError -> e.message.orEmpty()

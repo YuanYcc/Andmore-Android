@@ -51,7 +51,7 @@ data class ModelConfig(val provider: String, val base: String, val key: String, 
     val ready get() = key.isNotBlank() && base.isNotBlank() && model.isNotBlank()
 }
 
-class ServiceError(message: String) : Exception(message)
+open class ServiceError(message: String) : Exception(message)
 
 data class ToolResult(
     val source: String,
