@@ -63,7 +63,7 @@ val plugins = listOf(
 )
 
 class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
-    private val context = app.applicationContext
+    private val context get() = getApplication<Application>()
     private val store by lazy { LocalStore(context) }
     private val http = Http()
     private val models = StreamingModels(http)

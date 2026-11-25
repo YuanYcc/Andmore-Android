@@ -22,8 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.StopScreenShare
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -88,7 +89,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                 else if (section != null) {
                     SettingsScreen(section, state, vm, activity, { settings = it }, { settings = null })
                 } else {
-                    Column(Modifier.fillMaxSize().widthIn(max = 850.dp).align(Alignment.TopCenter)) {
+                    Column(Modifier.widthIn(max = 850.dp).fillMaxSize().align(Alignment.TopCenter)) {
                         ChatTop(state, { sheet = "history" }, { vm.newChat(); draft = "" },
                             { sheet = "models" }, { settings = "models" })
                         if (projection.active || state.screenAnswer.isNotBlank() || state.screenError != null)
@@ -284,7 +285,7 @@ private fun Composer(draft: String, change: (String) -> Unit, state: UiState, pr
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = pick, enabled = !state.busy) { Icon(Icons.Outlined.AddPhotoAlternate, "添加图片") }
                 IconButton(onClick = screen) {
-                    Icon(if (projection.active) Icons.Outlined.StopScreenShare else Icons.Outlined.ScreenshotMonitor,
+                    Icon(if (projection.active) Icons.AutoMirrored.Outlined.StopScreenShare else Icons.Outlined.ScreenshotMonitor,
                         "屏幕共享", tint = if (projection.active) c.error else c.onSurface)
                 }
                 IconButton(onClick = privacy, enabled = !state.privateMode) {
@@ -450,7 +451,7 @@ private fun cardIcon(kind: Kind) = when (kind) {
     Kind.MAP, Kind.PLACE -> Icons.Outlined.Place
     Kind.PRODUCT -> Icons.Outlined.ShoppingBag
     Kind.WEB -> Icons.Outlined.TravelExplore
-    Kind.LINK -> Icons.Outlined.OpenInNew
+    Kind.LINK -> Icons.AutoMirrored.Outlined.OpenInNew
 }
 
 @Composable
@@ -474,7 +475,7 @@ private fun ResultTile(card: ResultCard, open: (String) -> Unit, map: () -> Unit
                     if (card.subtitle.isNotBlank())
                         Text(card.subtitle, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
                 }
-                Icon(Icons.Outlined.OpenInNew, "打开来源", Modifier.size(17.dp), tint = c.onSurfaceVariant)
+                Icon(Icons.AutoMirrored.Outlined.OpenInNew, "打开来源", Modifier.size(17.dp), tint = c.onSurfaceVariant)
             }
             if (card.detail.isNotBlank()) Text(card.detail, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
             val meta = listOfNotNull(card.price, card.rating?.let { "★ $it" }).joinToString("   ")
