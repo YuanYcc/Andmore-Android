@@ -1,0 +1,172 @@
+package ai.andmore
+
+import ai.andmore.agent.*
+import ai.andmore.device.*
+import ai.andmore.ui.AndmoreApp
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+class MainActivity : ComponentActivity(), DeviceActions {
+    private val vm by viewModels<AndmoreViewModel>()
+    private val phone by lazy { PhoneLocation(this) }
+    private var pendingLocation: CompletableDeferred<Boolean>? = null
+    private var pendingScreen: CompletableDeferred<Boolean>? = null
+    private var pendingLink: CompletableDeferred<Boolean>? = null
+    private var continuousRequested = false
+    private var projectionStarting = false
+
+    private val locationLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        pendingLocation?.complete(phone.permitted())
+        vm.refreshPermissions()
+    }
+    private val notificationLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        vm.refreshPermissions()
+    }
+    private val screenLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { response ->
+        val data = response.data
+        val waiter = pendingScreen
+        val grant = waiter?.isActive == true && response.resultCode == Activity.RESULT_OK && data != null
+        val started = if (grant) runCatching {
+            ContextCompat.startForegroundService(this, Intent(this, ProjectionService::class.java)
+                .putExtra(ProjectionService.CONSENT, data)
+                .putExtra(ProjectionService.CONTINUOUS, continuousRequested))
+        }.isSuccess else false
+        projectionStarting = started
+        waiter?.complete(started)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent { AndmoreApp(vm, this) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.foreground(true)
+        vm.refreshPermissions()
+    }
+
+    override fun onPause() {
+        vm.foreground(false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        pendingLocation?.complete(false)
+        pendingScreen?.complete(false)
+        pendingLink?.complete(false)
+        super.onDestroy()
+    }
+
+    fun openSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
+
+    fun allowLocation() {
+        if (pendingLocation?.isActive != true)
+            locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+
+    fun allowNotifications() = notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+
+    override suspend fun location(): Position {
+        if (!phone.permitted()) withContext(Dispatchers.Main.immediate) {
+            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                throw ServiceError("请返回 Andmore AI 后授权定位")
+            if (pendingLocation?.isActive == true) throw ServiceError("正在等待定位权限")
+            val waiter = CompletableDeferred<Boolean>()
+            pendingLocation = waiter
+            try {
+                locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                if (withTimeoutOrNull(55_000) { waiter.await() } != true)
+                    throw ServiceError("定位权限未授权，可在权限管理或系统设置中重新授权")
+            } finally {
+                waiter.cancel()
+                pendingLocation = null
+            }
+        }
+        return withContext(Dispatchers.Main.immediate) { phone.current() }
+    }
+
+    private suspend fun beginProjection(continuous: Boolean) = withContext(Dispatchers.Main.immediate) {
+        if (pendingScreen?.isActive == true || projectionStarting || ProjectionService.state.value.active)
+            throw ServiceError("屏幕共享已启动或正在等待授权")
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+            throw ServiceError("请返回 Andmore AI 后授权屏幕共享")
+        val waiter = CompletableDeferred<Boolean>()
+        pendingScreen = waiter
+        continuousRequested = continuous
+        try {
+            val service = getSystemService(MediaProjectionManager::class.java)
+            screenLauncher.launch(service.createScreenCaptureIntent())
+            if (withTimeoutOrNull(55_000) { waiter.await() } != true) throw ServiceError("未获得屏幕共享授权")
+            val result = withTimeoutOrNull(8_000) { ProjectionService.state.first { it.active || it.error != null } }
+            if (result?.active != true) throw ServiceError(result?.error ?: "无法启动屏幕共享")
+        } finally {
+            waiter.cancel()
+            pendingScreen = null
+            projectionStarting = false
+        }
+    }
+
+    override suspend fun screenshot(): Picture {
+        val previous = ProjectionService.frame.value?.sequence ?: -1
+        if (!ProjectionService.state.value.active) {
+            vm.notice("授权后请在 5 秒内切换到要分析的页面")
+            beginProjection(false)
+        }
+        return withTimeoutOrNull(16_000) {
+            ProjectionService.frame.first { it != null && it.sequence > previous }?.picture
+        } ?: throw ServiceError(ProjectionService.state.value.error ?: "未取得新画面，请重新截图")
+    }
+
+    suspend fun startContinuous() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            throw ServiceError("请先在权限管理中允许通知，以便随时停止连续共享")
+        beginProjection(true)
+    }
+
+    fun stopProjection() {
+        stopService(Intent(this, ProjectionService::class.java))
+    }
+
+    override suspend fun open(url: String, destination: Destination?, launcher: Boolean): String =
+        withContext(Dispatchers.Main.immediate) {
+            if (!AppLinks.validHttps(url)) throw ServiceError("无法打开无效链接")
+            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                throw ServiceError("返回 Andmore AI 后可确认外部跳转")
+            val waiter = CompletableDeferred<Boolean>()
+            pendingLink = waiter
+            vm.askLink(LinkConfirmation(destination?.title ?: "外部链接", url) { waiter.complete(it) })
+            try {
+                if (withTimeoutOrNull(48_000) { waiter.await() } != true) throw ServiceError("用户未确认外部跳转")
+                openFromUser(url, destination ?: AppLinks.preferred(url), launcher)
+            } finally {
+                pendingLink = null
+                vm.askLink(null)
+            }
+        }
+
+    private fun openFromUser(url: String, target: Destination?, launcher: Boolean) = AppLinks.open(this, url, target, launcher)
+    fun openFromUser(url: String) {
+        runCatching { openFromUser(url, AppLinks.preferred(url), false) }.onFailure { vm.notice(serviceMessage(it)) }
+    }
+}

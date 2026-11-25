@@ -1,0 +1,380 @@
+package ai.andmore
+
+import ai.andmore.agent.*
+import ai.andmore.device.*
+import ai.andmore.store.*
+import ai.andmore.tools.*
+import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.*
+
+data class Progress(val id: String, val label: String, val status: String, val error: String? = null)
+data class LinkConfirmation(val title: String, val url: String, val answer: (Boolean) -> Unit)
+data class UiState(
+    val loaded: Boolean = false,
+    val preferences: Preferences = Preferences(),
+    val configured: Set<String> = emptySet(),
+    val conversation: Conversation = Conversation(),
+    val history: List<Conversation> = emptyList(),
+    val memories: List<Memory> = emptyList(),
+    val privateMode: Boolean = false,
+    val busy: Boolean = false,
+    val runningTools: List<Progress> = emptyList(),
+    val streaming: String = "",
+    val cards: List<ResultCard> = emptyList(),
+    val attachment: Picture? = null,
+    val error: String? = null,
+    val notice: String? = null,
+    val link: LinkConfirmation? = null,
+    val locationAllowed: Boolean = false,
+    val notificationsAllowed: Boolean = false,
+    val screenAnswer: String = "",
+    val screenError: String? = null
+) {
+    val profile get() = preferences.profiles.firstOrNull { it.id == preferences.active } ?: preferences.profiles.first()
+    val modelReady get() = "model.${profile.id}" in configured && profile.model.isNotBlank() && profile.base.isNotBlank()
+}
+
+data class Plugin(val id: String, val title: String, val description: String, val keys: List<Pair<String, String>> = emptyList())
+
+val plugins = listOf(
+    Plugin("maps", "地图与附近", "Google Maps 与高德地图可独立配置",
+        listOf("google_maps" to "Google Maps API Key", "amap" to "高德 Web 服务 Key")),
+    Plugin("steam", "Steam", "公开商店可直接搜索，游戏库需关联 SteamID64",
+        listOf("steam" to "Steam Web API Key")),
+    Plugin("youtube", "YouTube", "搜索视频、频道与正在播出的直播", listOf("youtube" to "YouTube Data API Key")),
+    Plugin("twitch", "Twitch", "查询游戏分类和频道直播状态",
+        listOf("twitch_id" to "Client ID", "twitch_token" to "OAuth Token")),
+    Plugin("bilibili", "哔哩哔哩", "网页索引查视频，直播通过平台链接查看"),
+    Plugin("food", "美团与生活服务", "地图商家、外部跳转及授权画面识别"),
+    Plugin("web", "Web Search", "保留实时搜索结果和原始来源链接", listOf("brave" to "Brave Search API Key"))
+)
+
+class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
+    private val context = app.applicationContext
+    private val store by lazy { LocalStore(context) }
+    private val http = Http()
+    private val models = StreamingModels(http)
+    private val mutable = MutableStateFlow(UiState())
+    val state = mutable.asStateFlow()
+    val projection = ProjectionService.state
+    private val ui = Handler(Looper.getMainLooper())
+    private val writes = Channel<() -> Unit>(Channel.UNLIMITED)
+    private val foreground = MutableStateFlow(true)
+    private var turnJob: Job? = null
+    private var screenJob: Job? = null
+    private var sequence = 0
+    private var imageSequence = 0
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (write in writes) {
+                runCatching { write() }.onFailure { notice("本地加密存储失败，请检查设备或重装后重新配置") }
+            }
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val prefs = store.preferences()
+                    val ids = plugins.flatMap { p -> p.keys.map { it.first } } + prefs.profiles.map { "model.${it.id}" }
+                    Triple(prefs, ids.filter(store::configured).toSet(), store.conversations() to store.memories())
+                }
+            }
+            result.onSuccess { (prefs, keys, data) ->
+                mutable.update { it.copy(loaded = true, preferences = prefs, configured = keys,
+                    history = data.first, memories = data.second) }
+            }.onFailure {
+                mutable.update { it.copy(loaded = true, error = "无法读取本地加密存储，可能需要清除应用数据") }
+            }
+        }
+        viewModelScope.launch {
+            ProjectionService.state.collect { screen ->
+                if (screen.error != null) mutable.update { it.copy(screenError = screen.error) }
+                if (!screen.active && screenJob?.isActive == true && screenJob != coroutineContext[Job]) {
+                    // 正常停止由采样循环检查状态。服务错误时直接取消正在进行的模型请求。
+                    if (screen.error != null) screenJob?.cancel()
+                }
+            }
+        }
+    }
+
+    fun notice(value: String?) = mutable.update { it.copy(notice = value) }
+    fun askLink(value: LinkConfirmation?) = mutable.update { it.copy(link = value) }
+    fun dismissError() = mutable.update { it.copy(error = null) }
+
+    fun refreshPermissions() {
+        val location = PhoneLocation(context).permitted()
+        val notices = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        mutable.update { it.copy(locationAllowed = location, notificationsAllowed = notices) }
+    }
+
+    fun foreground(value: Boolean) { foreground.value = value }
+
+    fun updatePreferences(change: (Preferences) -> Preferences) {
+        val next = change(state.value.preferences)
+        mutable.update { it.copy(preferences = next) }
+        writes.trySend { store.savePreferences(next) }
+    }
+
+    fun saveProfile(profile: Profile, apiKey: String) {
+        if (profile.base.isNotBlank()) {
+            try { Http.endpoint(profile.base) } catch (e: Exception) { notice(serviceMessage(e)); return }
+        }
+        if (apiKey.isNotBlank()) saveSecret("model.${profile.id}", apiKey)
+        updatePreferences { p -> p.copy(profiles = p.profiles.map { if (it.id == profile.id) profile else it }, active = profile.id) }
+        notice("已保存模型设置")
+    }
+
+    fun saveSecret(id: String, value: String) {
+        mutable.update { it.copy(configured = if (value.isBlank()) it.configured - id else it.configured + id) }
+        writes.trySend { store.setSecret(id, value) }
+    }
+
+    fun editMemory(memory: Memory) {
+        val current = state.value.memories
+        val next = (current.filterNot { it.id == memory.id } + memory).takeLast(100)
+        mutable.update { it.copy(memories = next) }
+        writes.trySend { store.saveMemories(next) }
+    }
+
+    fun deleteMemory(id: String) {
+        val next = state.value.memories.filterNot { it.id == id }
+        mutable.update { it.copy(memories = next) }
+        writes.trySend { store.saveMemories(next) }
+    }
+
+    fun newChat() = select(null)
+    fun select(conversation: Conversation?) {
+        cancelTurn()
+        imageSequence++
+        mutable.update { it.copy(conversation = conversation ?: Conversation(), privateMode = false,
+            attachment = null, error = null, runningTools = emptyList(), cards = emptyList()) }
+    }
+
+    fun deleteHistory(id: String) {
+        if (state.value.conversation.id == id) newChat()
+        val next = state.value.history.filterNot { it.id == id }
+        mutable.update { it.copy(history = next) }
+        writes.trySend { store.saveConversations(next) }
+    }
+
+    fun setPrivate() {
+        if (state.value.privateMode) return
+        val next = state.value.history.filterNot { it.id == state.value.conversation.id }
+        mutable.update { it.copy(privateMode = true, history = next) }
+        writes.trySend { store.saveConversations(next) }
+    }
+
+    fun attach(uri: Uri?) {
+        val request = ++imageSequence
+        if (uri == null) {
+            mutable.update { it.copy(attachment = null) }
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { image(uri) } }
+            if (request != imageSequence) return@launch
+            result.onSuccess { pic -> mutable.update { it.copy(attachment = pic) } }
+                .onFailure { notice("图片无法读取，请选择常见格式的本地图片") }
+        }
+    }
+
+    private fun image(uri: Uri): Picture {
+        val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val max = maxOf(info.size.width, info.size.height)
+            if (max > 1440) {
+                val scale = 1440.0 / max
+                decoder.setTargetSize((info.size.width * scale).roundToInt().coerceAtLeast(1),
+                    (info.size.height * scale).roundToInt().coerceAtLeast(1))
+            }
+        }
+        return try {
+            val bytes = ByteArrayOutputStream()
+            check(decoded.compress(Bitmap.CompressFormat.JPEG, 84, bytes))
+            Picture(Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    private suspend fun model(profile: Profile): ModelConfig {
+        val key = secretSnapshot(listOf("model.${profile.id}"))["model.${profile.id}"].orEmpty()
+        return ModelConfig(profile.provider, profile.base, key, profile.model)
+    }
+
+    private suspend fun secretSnapshot(ids: List<String>): Map<String, String> {
+        val ready = CompletableDeferred<Map<String, String>>()
+        writes.send {
+            runCatching { ids.associateWith(store::secret) }.onSuccess { ready.complete(it) }
+                .onFailure { ready.completeExceptionally(it) }
+        }
+        return ready.await()
+    }
+
+    fun send(text: String, device: DeviceActions) {
+        val previous = state.value
+        if (!previous.loaded || previous.busy || text.isBlank() && previous.attachment == null) return
+        if (!previous.modelReady) {
+            notice("请先配置一个支持流式工具调用的模型")
+            return
+        }
+        ++imageSequence
+        val input = text.trim().ifBlank { "请说明这张图片中可见的内容" }.take(8_000)
+        val attachment = previous.attachment
+        // 只把最终对话写入历史。工具启动前即切换到临时会话，防止异常造成敏感内容残留。
+        if (attachment != null || looksSensitive(input)) setPrivate()
+        val latest = previous.conversation.copy(turns = previous.conversation.turns + Turn(role = "user", text = input),
+            updated = System.currentTimeMillis())
+        mutable.update { it.copy(conversation = latest, busy = true, runningTools = emptyList(), streaming = "",
+            cards = emptyList(), attachment = null, error = null) }
+        val token = ++sequence
+        val answer = StringBuilder()
+        val allCards = linkedMapOf<String, ResultCard>()
+        turnJob = viewModelScope.launch {
+            try {
+                val prefs = previous.preferences
+                val config = model(previous.profile)
+                val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
+                val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http)
+                val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
+                    if (prefs.recall && !state.value.privateMode)
+                        recall(input, previous.history, previous.conversation.id) else emptyList() else emptyList()
+                val messages = previous.conversation.turns.takeLast(18).dropWhile { it.role != "user" }
+                    .map { Message(it.role, it.text) } + Message("user", input, attachment)
+                Agent(toolset.tools(), models).reply(config, messages, memory, { fragment ->
+                    ui.post {
+                        if (token == sequence) {
+                            answer.append(fragment)
+                            mutable.update { it.copy(streaming = answer.toString()) }
+                        }
+                    }
+                }, { id, label, result ->
+                    if (result?.sensitive == true || result == null && label in privateTools) setPrivate()
+                    result?.cards.orEmpty().take(18).forEach { card ->
+                        val key = "${card.kind}:${card.url}:${card.title}"
+                        if (allCards.size < 40 || key in allCards) allCards[key] = card
+                    }
+                    val progress = Progress(id, label, if (result == null) "running" else if (result.error == null)
+                        "done" else "error", result?.error)
+                    mutable.update { s ->
+                        val values = s.runningTools.toMutableList()
+                        val index = values.indexOfFirst { it.id == id }
+                        if (index >= 0) values[index] = progress else values.add(progress)
+                        s.copy(runningTools = values.takeLast(22), cards = allCards.values.toList())
+                    }
+                })
+                // 网络回调提供的分片已经在主队列排队，合并后再保存。
+                yield()
+                if (token == sequence) finishTurn(answer.toString(), allCards.values.toList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                yield()
+                if (token == sequence) {
+                    if (answer.isNotBlank() || allCards.isNotEmpty()) finishTurn(answer.toString(), allCards.values.toList())
+                    else mutable.update { it.copy(busy = false) }
+                    mutable.update { it.copy(error = serviceMessage(e)) }
+                }
+            }
+        }
+    }
+
+    private fun finishTurn(answer: String, cards: List<ResultCard>) {
+        val s = state.value
+        val value = s.conversation.copy(turns = s.conversation.turns +
+            Turn(role = "assistant", text = answer.ifBlank { if (cards.isNotEmpty()) "查询结果见下方卡片" else "模型未返回可读回复" }, cards = cards),
+            updated = System.currentTimeMillis())
+        val privateMode = s.privateMode || looksSensitive(answer)
+        val history = if (privateMode) s.history.filterNot { it.id == value.id }
+        else (listOf(value.copy(turns = value.turns.takeLast(50))) + s.history.filterNot { it.id == value.id }).take(60)
+        mutable.update { it.copy(conversation = value, history = history, privateMode = privateMode,
+            busy = false, streaming = "", cards = emptyList()) }
+        writes.trySend { store.saveConversations(history) }
+    }
+
+    fun cancelTurn() {
+        sequence++
+        turnJob?.cancel()
+        mutable.update { it.copy(busy = false, streaming = "", cards = emptyList(), runningTools = emptyList(), link = null) }
+    }
+
+    fun analyzeScreen(activity: MainActivity, continuous: Boolean, question: String) {
+        if (screenJob?.isActive == true) return
+        if (!state.value.modelReady) { notice("请先配置支持图片输入的模型"); return }
+        mutable.update { it.copy(screenAnswer = "", screenError = null) }
+        screenJob = viewModelScope.launch {
+            try {
+                val config = model(state.value.profile)
+                val prompt = question.trim().ifBlank { "描述当前画面中的文字、页面内容与可见信息" }
+                if (continuous) {
+                    activity.startContinuous()
+                    var last = -1L
+                    // 停止共享时取消正在进行的上传。回到本应用时暂停发送画面。
+                    coroutineScope {
+                        val task = launch {
+                            while (isActive && projection.value.active) {
+                                val frame = ProjectionService.frame.value
+                                if (!foreground.value && frame != null && frame.sequence != last) {
+                                    last = frame.sequence
+                                    val answer = analyzePicture(models, config, frame.picture, prompt)
+                                    mutable.update { it.copy(screenAnswer = answer) }
+                                }
+                                delay(15_000)
+                            }
+                        }
+                        projection.first { !it.active }
+                        task.cancelAndJoin()
+                    }
+                } else {
+                    val pic = activity.screenshot()
+                    val answer = analyzePicture(models, config, pic, prompt)
+                    mutable.update { it.copy(screenAnswer = answer) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mutable.update { it.copy(screenError = serviceMessage(e)) }
+                if (continuous) activity.stopProjection()
+            }
+        }
+    }
+
+    fun stopScreen(activity: MainActivity) {
+        screenJob?.cancel()
+        activity.stopProjection()
+    }
+
+    fun preview(card: ResultCard): String? {
+        val lat = card.latitude ?: return null
+        val lng = card.longitude ?: return null
+        return when (card.source) {
+            "Google Maps" -> link("https://www.google.com/maps/search/", "api" to "1", "query" to "$lat,$lng")
+            "高德地图" -> link("https://uri.amap.com/marker", "position" to "$lng,$lat", "name" to card.title,
+                "coordinate" to "gaode")
+            else -> null
+        }
+    }
+
+    private fun looksSensitive(text: String) = Regex(
+        "(?i)(?:sk-[a-z0-9_-]{12,}|bearer [a-z0-9._-]{12,}|-?\\d{1,3}\\.\\d{4,}\\s*[,，]\\s*-?\\d{1,3}\\.\\d{4,})"
+    ).containsMatchIn(text)
+
+    private companion object {
+        val privateTools = setOf("获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
+            "分析已授权画面", "查询附近生活服务", "读取已关联游戏库", "读取商家详情")
+    }
+}
