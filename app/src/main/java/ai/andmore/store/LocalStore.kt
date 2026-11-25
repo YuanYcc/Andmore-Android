@@ -1,6 +1,7 @@
 package ai.andmore.store
 
 import ai.andmore.agent.*
+import ai.andmore.auth.ChatGptAccount
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -48,7 +49,8 @@ data class Preferences(
     val searchBase: String = "https://api.search.brave.com/res/v1/web/search",
     val memory: Boolean = true,
     val recall: Boolean = false,
-    val disabled: Set<String> = emptySet()
+    val disabled: Set<String> = emptySet(),
+    val chatGptAccount: String? = null
 ) {
     companion object {
         val defaultProfiles = listOf(
@@ -75,16 +77,17 @@ class LocalStore(context: Context) {
     }
 
     // 每条加密记录使用独立 IV，名称经 AAD 绑定，避免密文被调换。
-    private fun write(name: String, value: String?) {
-        if (value == null) {
-            prefs.edit().remove(name).apply()
-            return
+    private fun write(name: String, value: String?, durable: Boolean = false) {
+        val edit = prefs.edit()
+        if (value == null) edit.remove(name)
+        else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            cipher.updateAAD(name.toByteArray())
+            val bytes = cipher.iv + cipher.doFinal(value.toByteArray())
+            edit.putString(name, Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        cipher.updateAAD(name.toByteArray())
-        val bytes = cipher.iv + cipher.doFinal(value.toByteArray())
-        prefs.edit().putString(name, Base64.encodeToString(bytes, Base64.NO_WRAP)).apply()
+        if (durable) check(edit.commit()) { "本地加密存储写入失败" } else edit.apply()
     }
 
     private fun read(name: String): String? = prefs.getString(name, null)?.let {
@@ -93,6 +96,14 @@ class LocalStore(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
         cipher.updateAAD(name.toByteArray())
         cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
+    }
+
+    fun chatGptHost(): String = read("chatgpt.host") ?: ("urn:uuid:" + UUID.randomUUID()).also {
+        write("chatgpt.host", it, durable = true)
+    }
+    fun chatGptAccounts() = read("chatgpt.accounts")?.let { json.decodeFromString<List<ChatGptAccount>>(it) }.orEmpty()
+    fun saveChatGptAccounts(accounts: List<ChatGptAccount>) {
+        write("chatgpt.accounts", json.encodeToString(accounts), durable = true)
     }
 
     fun secret(name: String) = read("key.$name").orEmpty()
