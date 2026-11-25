@@ -29,6 +29,7 @@ internal class ChatGptResponses(
         val accessToken = config.accessToken?.invoke() ?: throw ReconnectChatGpt()
         var completed: JsonObject? = null
         var emitted = false
+        var usage: TokenUsage? = null
         val url = Http.endpoint("${config.base.trimEnd('/')}/responses")
         val request = obj("model" to config.model, "instructions" to system, "input" to arr(transcript),
             "stream" to true, "store" to false, "tools" to declarations,
@@ -37,6 +38,7 @@ internal class ChatGptResponses(
             http.stream(url, request, mapOf("Authorization" to "Bearer $accessToken")) { event ->
                 if (event == "[DONE]") return@stream
                 val message = jsonObject(event)
+                responseUsage(message["response"].fields()["usage"].fields())?.let { usage = it }
                 when (message.str("type")) {
                     "response.output_text.delta", "response.refusal.delta" -> {
                         val delta = message.str("delta")
@@ -63,6 +65,9 @@ internal class ChatGptResponses(
                 429 -> ServiceError("ChatGPT 请求受限，请在 ChatGPT 设置中查看用量")
                 else -> e
             }
+        }
+        finally {
+            config.onUsage(UsageEvent(config.model, usage))
         }
         val response = completed ?: throw ServiceError("ChatGPT 流式响应中断，请重试")
         if (response.str("status") != "completed") throw ServiceError("ChatGPT 没有返回完整回复")

@@ -429,6 +429,9 @@ private fun TurnBubble(turn: Turn, open: (String) -> Unit, preview: (ResultCard)
     } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         AssistantRow { Markdown(turn.text, open) }
         if (turn.cards.isNotEmpty()) Cards(turn.cards, open, preview)
+        turn.usage?.let { Text(it.label(), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        turn.failure?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
     }
 }
 

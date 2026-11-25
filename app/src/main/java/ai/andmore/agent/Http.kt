@@ -68,9 +68,10 @@ class Http(
         }
     }
 
-    suspend fun stream(url: HttpUrl, body: JsonObject, headers: Map<String, String>, onEvent: (String) -> Unit) {
+    suspend fun stream(url: HttpUrl, body: JsonObject, headers: Map<String, String>,
+                       onHeaders: ((okhttp3.Headers) -> Unit)? = null, onEvent: (String) -> Unit) {
         // 流已经返回数据时不重放，避免重复显示或重复计费。
-        consume(request(url, "POST", body, headers)) { source ->
+        consume(request(url, "POST", body, headers), onHeaders = onHeaders) { source ->
             val lines = mutableListOf<String>()
             fun flush() {
                 if (lines.isNotEmpty()) onEvent(lines.joinToString("\n"))
@@ -93,7 +94,8 @@ class Http(
     }
 
     private suspend fun <T> consume(
-        request: Request, oauthErrors: Boolean = false, read: (BufferedSource) -> T
+        request: Request, oauthErrors: Boolean = false, onHeaders: ((okhttp3.Headers) -> Unit)? = null,
+        read: (BufferedSource) -> T
     ): T =
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
@@ -111,6 +113,7 @@ class Http(
                                 }.getOrNull() else null
                                 throw HttpStatus(it.code, reason == "invalid_grant")
                             }
+                            onHeaders?.invoke(it.headers)
                             val value = read(it.body?.source() ?: throw ServiceError("服务返回空响应"))
                             if (continuation.isActive) continuation.resume(value)
                         } catch (e: Exception) {

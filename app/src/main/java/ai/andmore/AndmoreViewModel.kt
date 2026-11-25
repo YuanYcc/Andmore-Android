@@ -353,17 +353,40 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    suspend fun loadApiModels(profile: Profile, base: String, typedKey: String): List<ModelChoice> {
+    private suspend fun apiConfig(profile: Profile, base: String, typedKey: String): ModelConfig {
         val address = base.trim()
         val key = typedKey.trim().ifBlank {
             if (profile.base.trimEnd('/') != address.trimEnd('/'))
-                throw ServiceError("查询新的 API 地址时，请输入该地址对应的 API Key")
+                throw ServiceError("测试新的 API 地址时，请输入该地址对应的 API Key")
             secretSnapshot(listOf("model.${profile.id}"))["model.${profile.id}"].orEmpty()
         }
-        if (key.isBlank()) throw ServiceError("先输入或保存 API Key，或直接填写模型名称")
-        return apiModels(http, profile.provider, address, key).ifEmpty {
+        if (key.isBlank()) throw ServiceError("先输入或保存 API Key")
+        return ModelConfig(profile.provider, address, key, profile.model, requestUsage = profile.streamUsage)
+    }
+
+    suspend fun loadApiModels(profile: Profile, base: String, typedKey: String): List<ModelChoice> {
+        val config = apiConfig(profile, base, typedKey)
+        return apiModels(http, config.provider, config.base, config.key).ifEmpty {
             throw ServiceError("这个服务没有返回模型列表，可以手动填写模型名称")
         }
+    }
+
+    suspend fun testApiConnection(profile: Profile, base: String, typedKey: String): String {
+        val config = apiConfig(profile, base, typedKey)
+        val probe = Tool("andmore_connection_check", "连接测试", "返回本机的测试标记",
+            obj("type" to "object", "properties" to obj()), emptySet(), "Andmore 本机") {
+            ToolResult("Andmore 本机", obj("verified" to true), live = false)
+        }
+        val session = models.session(config, "这是连接测试。先调用 andmore_connection_check，收到 verified=true 后回复「连接成功」。",
+            listOf(Message("user", "测试流式回复和本机工具往返。")), listOf(probe))
+        val call = session.next {}.singleOrNull()
+        if (call?.name != probe.name || !call.valid)
+            return "流式连接成功。模型没有完成测试工具调用，请确认模型支持工具。"
+        session.returnResults(listOf(call to probe.run(call.args)))
+        val reply = StringBuffer()
+        val followup = session.next { reply.append(it) }
+        if (followup.isNotEmpty() || reply.isBlank()) throw ServiceError("服务未完成工具回传后的流式回复")
+        return "连接通过：流式回复、工具调用和工具结果回传均已验证"
     }
 
     private fun missingModel(state: UiState): String = if (state.profile.id == CHATGPT_PROFILE) {
@@ -378,7 +401,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             return ModelConfig(CHATGPT_NAME, CHATGPT_API, "", profile.model) { chatGptAccounts.accessToken(id) }
         }
         val key = secretSnapshot(listOf("model.${profile.id}"))["model.${profile.id}"].orEmpty()
-        return ModelConfig(profile.provider, profile.base, key, profile.model)
+        return ModelConfig(profile.provider, profile.base, key, profile.model, requestUsage = profile.streamUsage)
     }
 
     private suspend fun secretSnapshot(ids: List<String>): Map<String, String> {
@@ -409,11 +432,14 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         val token = ++sequence
         val answer = StringBuilder()
         val allCards = linkedMapOf<String, ResultCard>()
+        val meter = UsageMeter()
+        val failures = linkedMapOf<String, String>()
+        var explicitlyIncomplete: String? = null
         turnProvider = previous.profile.provider
         turnJob = viewModelScope.launch {
             try {
                 val prefs = previous.preferences
-                val config = model(previous)
+                val config = model(previous).copy(onUsage = meter::record)
                 val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
                 val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http)
                 val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
@@ -429,6 +455,10 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }, { id, label, result ->
+                    if (result?.data?.bool("incomplete") == true)
+                        explicitlyIncomplete = result.data.str("task")
+                    if (result?.error != null) failures[label] = result.error
+                    else if (result != null) failures.remove(label)
                     if (result?.sensitive == true || result == null && label in privateTools) setPrivate()
                     result?.cards.orEmpty().take(18).forEach { card ->
                         val key = "${card.kind}:${card.url}:${card.title}"
@@ -445,30 +475,35 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 })
                 // 网络回调提供的分片已经在主队列排队，合并后再保存。
                 yield()
-                if (token == sequence) finishTurn(answer.toString(), allCards.values.toList())
+                if (token == sequence) {
+                    val failed = explicitlyIncomplete ?: input.takeIf { failures.isNotEmpty() }
+                    val failure = failed?.let(::incompleteLine)
+                    val textResult = answer.toString().ifBlank { failures.values.joinToString("\n") }
+                    finishTurn(textResult, allCards.values.toList(), meter.summary(), failure)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 yield()
                 if (token == sequence) {
-                    if (answer.isNotBlank() || allCards.isNotEmpty()) finishTurn(answer.toString(), allCards.values.toList())
-                    else mutable.update { it.copy(busy = false) }
-                    mutable.update { it.copy(error = serviceMessage(e)) }
+                    val textResult = listOf(answer.toString().trim(), serviceMessage(e)).filter(String::isNotBlank).joinToString("\n\n")
+                    finishTurn(textResult, allCards.values.toList(), meter.summary(), incompleteLine(input))
                 }
             }
         }
     }
 
-    private fun finishTurn(answer: String, cards: List<ResultCard>) {
+    private fun finishTurn(answer: String, cards: List<ResultCard>, usage: UsageSummary?, failure: String?) {
         val s = state.value
         val value = s.conversation.copy(turns = s.conversation.turns +
-            Turn(role = "assistant", text = answer.ifBlank { if (cards.isNotEmpty()) "查询结果见下方卡片" else "模型未返回可读回复" }, cards = cards),
+            Turn(role = "assistant", text = answer.ifBlank { if (cards.isNotEmpty()) "查询结果见下方卡片" else "模型未返回可读回复" }, cards = cards, usage = usage, failure = failure),
             updated = System.currentTimeMillis())
         val privateMode = s.privateMode || looksSensitive(answer)
         val history = if (privateMode) s.history.filterNot { it.id == value.id }
         else (listOf(value.copy(turns = value.turns.takeLast(50))) + s.history.filterNot { it.id == value.id }).take(60)
         mutable.update { it.copy(conversation = value, history = history, privateMode = privateMode,
-            busy = false, streaming = "", cards = emptyList()) }
+            busy = false, streaming = "", cards = emptyList(), error = null,
+            runningTools = if (failure == null) it.runningTools else emptyList()) }
         writes.trySend { store.saveConversations(history) }
     }
 

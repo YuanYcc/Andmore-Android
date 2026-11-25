@@ -19,7 +19,9 @@ data class Turn(
     val id: String = UUID.randomUUID().toString(),
     val role: String,
     val text: String,
-    val cards: List<ResultCard> = emptyList()
+    val cards: List<ResultCard> = emptyList(),
+    val usage: UsageSummary? = null,
+    val failure: String? = null
 )
 
 @Serializable
@@ -36,7 +38,8 @@ data class Conversation(
 data class Memory(val category: String, val text: String, val id: String = UUID.randomUUID().toString())
 
 @Serializable
-data class Profile(val id: String, val name: String, val provider: String, val base: String, val model: String)
+data class Profile(val id: String, val name: String, val provider: String, val base: String, val model: String,
+                   val streamUsage: Boolean = false)
 
 @Serializable
 data class Preferences(

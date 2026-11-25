@@ -223,6 +223,8 @@ private fun ProfileForm(profile: Profile, hasKey: Boolean, vm: AndmoreViewModel)
     var apiKey by remember { mutableStateOf("") }
     var remove by remember { mutableStateOf(false) }
     var available by remember { mutableStateOf<List<ModelChoice>>(emptyList()) }
+    var streamUsage by rememberSaveable(profile.id) { mutableStateOf(profile.streamUsage) }
+    var probeResult by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     SectionBox {
@@ -249,9 +251,31 @@ private fun ProfileForm(profile: Profile, hasKey: Boolean, vm: AndmoreViewModel)
         }, enabled = !loading && base.isNotBlank() && (apiKey.isNotBlank() || hasKey)) {
             Text(if (loading) "正在读取模型…" else "查询可用模型")
         }
+        if (profile.provider == "兼容") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("请求流式用量", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(streamUsage, { streamUsage = it }, enabled = !loading)
+            }
+        }
+        TextButton(onClick = {
+            val proposed = profile.copy(model = model.trim(), streamUsage = streamUsage)
+            val address = base
+            val credential = apiKey
+            loading = true
+            probeResult = null
+            scope.launch {
+                try {
+                    probeResult = serviceAttempt { vm.testApiConnection(proposed, address, credential) }
+                        .fold({ it }, ::serviceMessage)
+                } finally { loading = false }
+            }
+        }, enabled = !loading && base.isNotBlank() && model.isNotBlank() && (apiKey.isNotBlank() || hasKey)) {
+            Text("测试连接和工具（可能计费）")
+        }
+        probeResult?.let { StatusText(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !loading && base.isNotBlank() && model.isNotBlank(), onClick = {
-                vm.saveProfile(profile.copy(base = base.trim(), model = model.trim()), apiKey)
+                vm.saveProfile(profile.copy(base = base.trim(), model = model.trim(), streamUsage = streamUsage), apiKey)
                 apiKey = ""
             }) { Text("保存模型") }
             if (hasKey) TextButton(onClick = { remove = true }) { Text("清除密钥") }
