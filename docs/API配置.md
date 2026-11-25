@@ -1,8 +1,16 @@
 # API 配置说明
 
-所有服务均使用用户自己的凭据。找到「设置 → 模型」或「设置 → 插件」，展开对应项目，再填写并保存。服务可独立关闭，显示的「已配置」表示本机字段齐全。权限、配额和模型能力会在实际请求时确认。
+模型支持 ChatGPT 订阅与 API Key 两种连接方式。第三方工具使用各自的凭据，可在「设置 → 插件」的对应项目中配置。服务可独立关闭，显示的「已配置」表示本机字段齐全。权限、配额和模型能力会在实际请求时确认。
 
-## 模型
+## ChatGPT 订阅
+
+在「设置 → 模型 → ChatGPT 订阅」打开 **Continue with ChatGPT**。在系统浏览器完成 OpenAI 授权后返回应用。符合条件的 ChatGPT 账号授予套餐调用权限后，应用读取该账号可用的模型并提供选择。可以分别保存多份账号注册，并在已保存账号间切换或退出。
+
+登录凭据在手机本机加密保存，后续请求走 OpenAI 的 Responses API。订阅用量遵循 OpenAI 的套餐与账号限制，可以在 ChatGPT 设置中查看。模型可用性和视觉能力以当前账号、授权及选择的模型为准。
+
+[OpenAI 官方接入说明](https://developers.openai.com/siwc/quickstart) · [模型目录和调用方式](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+
+## API Key 模型
 
 | 模型服务 | Base URL 示例 | 要求 |
 | --- | --- | --- |
@@ -10,7 +18,7 @@
 | Gemini | `https://generativelanguage.googleapis.com/v1beta` | Gemini API Key，支持 `streamGenerateContent` 与函数声明的模型，例如 `gemini-2.5-flash` |
 | OpenAI 兼容 | 此供应商的 HTTPS 地址及版本路径，例如 `https://your-provider.example/v1` | 使用该供应商的 Key 与模型 ID，支持 `/chat/completions`、`stream`、`tools` 及 tool 消息 |
 
-使用图片和屏幕需要支持图片输入。自定义 Base URL 指向你信任的供应商，模型密钥及请求内容会发送给该地址。工具声明可携带模型支持的并行调用。模型本身不支持工具、SSE 或图片时会报错。
+填写服务地址和 Key 后，可以点击「查询可用模型」，再从结果里选择模型并保存。兼容服务没有开放模型目录时，可手动填写模型名。使用图片和屏幕需要支持图片输入。自定义 Base URL 指向你信任的供应商，模型密钥及请求内容会发送给该地址。工具声明可携带模型支持的并行调用。模型本身不支持工具、SSE 或图片时会报错。
 
 [OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling) · [Gemini 函数调用](https://ai.google.dev/gemini-api/docs/function-calling)
 
