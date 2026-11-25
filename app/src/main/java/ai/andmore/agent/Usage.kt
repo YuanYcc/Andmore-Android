@@ -11,13 +11,14 @@ data class UsageEvent(val model: String, val usage: TokenUsage?, val window: Usa
 
 @Serializable
 data class UsageSummary(val calls: Int, val observed: Int, val usd: String?, val tokensRemaining: Long? = null,
-                        val reset: String? = null) {
+                        val reset: String? = null, val input: Long? = null, val output: Long? = null) {
     fun label(): String {
         val estimate = usd?.let { "本次 API 用量等值 US\$$it" } ?: "本次 API 用量等值不可估算"
         val remaining = tokensRemaining?.let { n ->
             " · 模型速率窗口剩余 $n Token" + (reset?.let { "，$it 后重置" } ?: "")
         }.orEmpty()
-        return estimate + remaining
+        val tokens = if (input != null && output != null) " · 输入 $input / 输出 $output Token" else ""
+        return estimate + tokens + remaining
     }
 }
 
@@ -35,7 +36,10 @@ class UsageMeter {
             else breakdown.filterNotNull().fold(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(8, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
         val last = events.last().window.takeIf { events.distinctBy { it.model }.size == 1 }
-        return UsageSummary(events.size, events.count { it.usage != null }, total, last?.tokens, last?.reset)
+        val reported = events.mapNotNull { it.usage }
+        val complete = reported.size == events.size
+        return UsageSummary(events.size, reported.size, total, last?.tokens, last?.reset,
+            reported.sumOf { it.input }.takeIf { complete }, reported.sumOf { it.output }.takeIf { complete })
     }
 }
 

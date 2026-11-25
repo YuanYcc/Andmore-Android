@@ -69,7 +69,7 @@ class AgentTest {
                 throw ServiceError("用户未确认外部跳转")
         }
         val requested = listOf("get_current_location", "capture_screen", "search_nearby_places", "get_steam_library",
-            "web_search")
+            "web_search", "read_user_document")
         val returned = mutableMapOf<String, ToolResult>()
         val model = object : Models {
             override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>) =
@@ -82,8 +82,8 @@ class AgentTest {
                 }
         }
         val tools = Toolset(device, ServiceConfig(Preferences(), emptyMap()), config, model, Http()).tools()
-        assertEquals(22, tools.size)
-        assertEquals(22, tools.map { it.name }.distinct().size)
+        assertEquals(24, tools.size)
+        assertEquals(tools.size, tools.map { it.name }.distinct().size)
         assertTrue(tools.all { it.description.isNotBlank() && it.source.isNotBlank() && it.timeoutMs > 0 })
         Agent(tools, model).reply(config, listOf(Message("user", "请求权限")), emptyList(), {}, { _, _, _ -> })
         assertEquals(requested.toSet(), returned.keys)

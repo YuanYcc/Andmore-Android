@@ -2,6 +2,8 @@ package ai.andmore
 
 import ai.andmore.agent.*
 import ai.andmore.auth.CHATGPT_NAME
+import ai.andmore.tools.DailyPlatforms
+import ai.andmore.tools.WebSearch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -12,14 +14,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamingTest {
-    private fun fixture(block: suspend (MockWebServer, Http) -> Unit) = runBlocking {
+    private fun fixture(mapHosts: Set<String> = emptySet(), block: suspend (MockWebServer, Http) -> Unit) = runBlocking {
         val cert = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
         val server = HandshakeCertificates.Builder().heldCertificate(cert).build()
         val client = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
         MockWebServer().use { web ->
             web.useHttps(server.sslSocketFactory(), false)
             web.start()
-            val http = Http(OkHttpClient.Builder().followRedirects(false)
+            val http = Http(OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
+                val request = chain.request()
+                val url = request.url
+                if (url.host in mapHosts) {
+                    val local = web.url(url.encodedPath).newBuilder().encodedQuery(url.encodedQuery).build()
+                    chain.proceed(request.newBuilder().url(local).build())
+                } else chain.proceed(request)
+            }
                 .sslSocketFactory(client.sslSocketFactory(), client.trustManager).build())
             block(web, http)
         }
@@ -153,5 +162,52 @@ class StreamingTest {
         assertEquals(listOf("gemini-fixture"), google.map { it.id })
         assertEquals("fixture", server.takeRequest().getHeader("x-goog-api-key"))
     }
+
+    @Test
+    fun compatibleStreamingAddsUsageOnlyWhenRequestedAndRecordsActualTokens() = fixture { server, http ->
+        val response = { stream(
+            """{"model":"gpt-6-luna","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}""",
+            """{"model":"gpt-6-luna","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":12,"prompt_tokens_details":{"cached_tokens":60}}}""",
+            "[DONE]"
+        ).setHeader("x-ratelimit-remaining-tokens", "4321").setHeader("x-ratelimit-reset-tokens", "15s") }
+        val config = ModelConfig("兼容", server.url("/proxy/v1").toString(), "fixture", "routing-alias")
+        for (requestUsage in listOf(false, true)) {
+            server.enqueue(response())
+            val meter = UsageMeter()
+            val session = StreamingModels(http).session(config.copy(requestUsage = requestUsage, onUsage = meter::record),
+                "", listOf(Message("user", "hi")), emptyList())
+            assertTrue(session.next {}.isEmpty())
+            assertEquals("0.0000106", meter.summary()?.usd)
+            assertEquals(4321L, meter.summary()?.tokensRemaining)
+            val body = jsonObject(server.takeRequest().body.readUtf8())
+            assertEquals(if (requestUsage) true else null, body["stream_options"].fields().bool("include_usage"))
+        }
+    }
+
+    @Test
+    fun gmailReadsOnlyMetadataAndDouyinRejectsUnverifiedCardLinks() =
+        fixture(setOf("gmail.googleapis.com", "open.douyin.com")) { server, http ->
+            val platforms = DailyPlatforms(http, WebSearch(http, "", ""))
+            server.enqueue(MockResponse().setBody("""{"messages":[{"id":"prod_fixture"}]}"""))
+            server.enqueue(MockResponse().setBody("""{"id":"prod_fixture","threadId":"thread_fixture","internalDate":"1000","payload":{"headers":[{"name":"Subject","value":"测试邮件"}]}}"""))
+            val gmail = platforms.gmail("is:unread", "fixture")
+            assertEquals("测试邮件", gmail.cards.single().title)
+            assertTrue(gmail.sensitive)
+            val search = server.takeRequest()
+            assertEquals("GET", search.method)
+            assertEquals("is:unread", search.requestUrl?.queryParameter("q"))
+            assertEquals("Bearer fixture", search.getHeader("Authorization"))
+            assertEquals("metadata", server.takeRequest().requestUrl?.queryParameter("format"))
+
+            val missing = platforms.douyin("fixture", "")
+            assertNotNull(missing.error)
+            assertFalse(missing.live)
+            server.enqueue(MockResponse().setBody("""{"data":{"error_code":0,"list":[{"title":"测试","share_url":"https://www.douyin.com/video/1"},{"title":"不可信链接","share_url":"https://douyin.com.example.org/video/2"}]}}"""))
+            val douyin = platforms.douyin("fixture", "token")
+            assertEquals(listOf("测试", "在抖音搜索"), douyin.cards.map { it.title })
+            val request = server.takeRequest()
+            assertEquals("/video/search/", request.requestUrl?.encodedPath)
+            assertEquals("token", request.getHeader("access-token"))
+        }
 
 }

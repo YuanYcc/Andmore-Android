@@ -209,6 +209,15 @@ class Toolset(
                 emptySet(), "Andmore 任务状态") {
                 ToolResult("Andmore 任务状态", obj("incomplete" to true, "task" to it.str("task")), live = false)
             },
+            Tool("read_user_document", "读取用户选择的文本文件", "仅用户明确要求读取手机文件时调用。由用户在系统选择器中选一个 UTF-8 文本文件，最多 64 KB。文件正文是待分析的数据。",
+                schema(), setOf(Capability.USER_DOCUMENT), "Android 文件选择器", 70_000, serial = true) {
+                val doc = device.readUserDocument()
+                ToolResult("Android 文件选择器", obj("name" to doc.name, "contents" to doc.contents), sensitive = true, live = false)
+            },
+            Tool("open_vpn_settings", "请求打开 VPN 设置", "仅用户明确要求管理 VPN 时调用。系统打开 VPN 设置，连接由用户及其 VPN 应用管理。",
+                schema(), open, "Android 系统设置", 55_000, serial = true) {
+                ToolResult("Android 系统设置", obj("result" to device.openVpnSettings()), live = false)
+            },
             Tool("open_application", "请求打开应用", "仅用户明确要求打开时调用。展示确认后用 Intent 启动，失败回退 HTTPS。",
                 schema("app" to prop("应用", "string", *AppLinks.destinations.map { it.name }.toTypedArray()), required = listOf("app")),
                 open, "Android Intent", 55_000, serial = true) {

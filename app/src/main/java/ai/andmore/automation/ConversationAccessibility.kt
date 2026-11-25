@@ -9,7 +9,6 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
-import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.ByteArrayOutputStream
@@ -100,8 +99,8 @@ internal class VerifiedConversation(
     }
 
     suspend fun capture(): Picture? = withContext(Dispatchers.Main.immediate) {
+        if (Build.VERSION.SDK_INT < 34) return@withContext null
         val verified = root() ?: return@withContext null
-        val crop = verified.bounds()
         val callbackPicture = suspendCancellableCoroutine<Picture?> { continuation ->
             val callback = object : AccessibilityService.TakeScreenshotCallback {
                 override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
@@ -111,22 +110,14 @@ internal class VerifiedConversation(
                             val software = try { original.copy(Bitmap.Config.ARGB_8888, false) } finally { original.recycle() }
                             if (software == null) return@runCatching null
                             try {
-                                val image = if (Build.VERSION.SDK_INT >= 34) software else {
-                                    if (crop.left < 0 || crop.top < 0 || crop.right > software.width ||
-                                        crop.bottom > software.height || crop.width() <= 0 || crop.height() <= 0)
-                                        return@runCatching null
-                                    Bitmap.createBitmap(software, crop.left, crop.top, crop.width(), crop.height())
-                                }
+                                val ratio = (1_200.0 / maxOf(software.width, software.height)).coerceAtMost(1.0)
+                                val image = if (ratio == 1.0) software else Bitmap.createScaledBitmap(software,
+                                    (software.width * ratio).toInt().coerceAtLeast(1),
+                                    (software.height * ratio).toInt().coerceAtLeast(1), true)
                                 try {
-                                    val ratio = (1_200.0 / maxOf(image.width, image.height)).coerceAtMost(1.0)
-                                    val scaled = if (ratio == 1.0) image else
-                                        Bitmap.createScaledBitmap(image, (image.width * ratio).toInt().coerceAtLeast(1),
-                                            (image.height * ratio).toInt().coerceAtLeast(1), true)
-                                    try {
-                                        val bytes = ByteArrayOutputStream()
-                                        if (!scaled.compress(Bitmap.CompressFormat.JPEG, 80, bytes)) return@runCatching null
-                                        Picture(Base64.getEncoder().encodeToString(bytes.toByteArray()))
-                                    } finally { if (scaled !== image) scaled.recycle() }
+                                    val bytes = ByteArrayOutputStream()
+                                    if (!image.compress(Bitmap.CompressFormat.JPEG, 80, bytes)) return@runCatching null
+                                    Picture(Base64.getEncoder().encodeToString(bytes.toByteArray()))
                                 } finally { if (image !== software) image.recycle() }
                             } finally { software.recycle() }
                         }.getOrNull()
@@ -139,13 +130,12 @@ internal class VerifiedConversation(
             }
             val executor = Dispatchers.IO.asExecutor()
             try {
-                if (Build.VERSION.SDK_INT >= 34) service.takeScreenshotOfWindow(verified.windowId, executor, callback)
-                else if (Build.VERSION.SDK_INT >= 33) service.takeScreenshot(Display.DEFAULT_DISPLAY, executor, callback)
+                service.takeScreenshotOfWindow(verified.windowId, executor, callback)
             } catch (_: RuntimeException) {
                 if (continuation.isActive) continuation.resume(null)
             }
         }
-        callbackPicture.takeIf { root() != null }
+        callbackPicture.takeIf { root()?.windowId == verified.windowId }
     }
 
     suspend fun prepareReply(text: String): (suspend () -> Unit)? = withContext(Dispatchers.Main.immediate) {

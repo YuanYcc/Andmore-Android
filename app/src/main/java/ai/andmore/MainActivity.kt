@@ -12,6 +12,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,6 +24,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 
 class MainActivity : ComponentActivity(), DeviceActions {
     private val vm by viewModels<AndmoreViewModel>()
@@ -30,6 +33,7 @@ class MainActivity : ComponentActivity(), DeviceActions {
     private var pendingLocation: CompletableDeferred<Boolean>? = null
     private var pendingScreen: CompletableDeferred<Boolean>? = null
     private var pendingLink: CompletableDeferred<Boolean>? = null
+    private var pendingDocument: CompletableDeferred<Uri?>? = null
     private var continuousRequested = false
     private var projectionStarting = false
 
@@ -39,6 +43,9 @@ class MainActivity : ComponentActivity(), DeviceActions {
     }
     private val notificationLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         vm.refreshPermissions()
+    }
+    private val documentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        pendingDocument?.complete(it)
     }
     private val screenLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { response ->
         val data = response.data
@@ -75,6 +82,7 @@ class MainActivity : ComponentActivity(), DeviceActions {
         pendingLocation?.complete(false)
         pendingScreen?.complete(false)
         pendingLink?.complete(false)
+        pendingDocument?.complete(null)
         super.onDestroy()
     }
 
@@ -191,6 +199,52 @@ class MainActivity : ComponentActivity(), DeviceActions {
                 throw ServiceError("微信未安装或当前版本不支持此分享方式")
             }
         }
+
+    override suspend fun openVpnSettings(): String = confirmExternal("Android VPN 设置", "打开 VPN 连接管理") {
+        try {
+            startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+            "已打开系统 VPN 设置。连接状态由系统和 VPN 应用管理。"
+        } catch (_: ActivityNotFoundException) {
+            throw ServiceError("此设备没有系统 VPN 设置入口")
+        }
+    }
+
+    override suspend fun readUserDocument(): UserDocument {
+        val picked = withContext(Dispatchers.Main.immediate) {
+            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                throw ServiceError("请先返回 Andmore AI 选择要交给模型的文本文件")
+            if (pendingDocument?.isActive == true) throw ServiceError("正在等待文件选择")
+            val waiter = CompletableDeferred<Uri?>()
+            pendingDocument = waiter
+            try {
+                vm.notice("请在系统文件选择器选取允许发送给模型的 UTF-8 文本文件")
+                documentLauncher.launch(arrayOf("text/*", "application/json"))
+                withTimeoutOrNull(55_000) { waiter.await() } ?: throw ServiceError("未选择文件")
+            } catch (_: ActivityNotFoundException) {
+                throw ServiceError("此设备没有可用的文件选择器")
+            } finally {
+                waiter.cancel()
+                pendingDocument = null
+            }
+        }
+        return withContext(Dispatchers.IO) {
+            if (picked.scheme != "content") throw ServiceError("文件选择器未返回受授权的文件")
+            val name = contentResolver.query(picked, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0)?.take(180) else null } ?: "用户选择的文件"
+            val limit = 64 * 1024
+            val bytes = contentResolver.openInputStream(picked)?.use { it.readNBytes(limit + 1) }
+                ?: throw ServiceError("无法打开所选文件")
+            if (bytes.size > limit) throw ServiceError("只读取 64 KB 以内的文本文件")
+            val text = try {
+                Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                throw ServiceError("请选择 UTF-8 编码的文本文件")
+            }
+            if ('\u0000' in text) throw ServiceError("所选文件不是可读取的文本")
+            UserDocument(name, text)
+        }
+    }
 
     private suspend fun confirmExternal(title: String, details: String, action: () -> String): String =
         withContext(Dispatchers.Main.immediate) {

@@ -26,7 +26,7 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     var checking by remember { mutableStateOf(false) }
 
     Text("重要消息与自动任务", style = MaterialTheme.typography.headlineMedium)
-    Text(if (active == null) "空闲 · Luna" else "执行中 · ${active!!.name}", style = MaterialTheme.typography.labelMedium)
+    Text(active?.let { "执行中 · ${it.name}" } ?: "空闲 · Luna", style = MaterialTheme.typography.labelMedium)
     Text("启用后，手机先在本地筛选通知。符合设置的内容会发送给所选模型。空队列时无模型调用。自动发送还需要单独启用。")
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -59,7 +59,7 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     AutomationSwitch("已解锁时打开核对过的目标会话", settings.openConversation) {
         settings = settings.copy(openConversation = it)
     }
-    AutomationSwitch("必要时将当前会话截图交给模型", settings.screenshots) {
+    AutomationSwitch("必要时分析会话截图（Android 14+）", settings.screenshots) {
         settings = settings.copy(screenshots = it)
     }
     AutomationSwitch("允许向名单中的个人会话自动回复", settings.sendReplies) {

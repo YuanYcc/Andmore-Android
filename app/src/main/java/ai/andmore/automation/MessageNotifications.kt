@@ -74,9 +74,9 @@ class MessageNotifications : NotificationListenerService() {
             val n = sbn.notification
             val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
             val latest = style?.messages?.lastOrNull()
-            val sender = latest?.senderPerson?.name?.toString()
+            val sender = latest?.person?.name?.toString()
                 ?: n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-            if (latest != null && latest.senderPerson == null) return null
+            if (latest != null && latest.person == null) return null
             val body = latest?.text?.toString() ?: n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
                 ?: n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
             if (sender.isBlank() && body.isBlank()) return null
@@ -103,7 +103,7 @@ class MessageNotifications : NotificationListenerService() {
             withContext(Dispatchers.Main.immediate) {
                 val n = matching(item)?.notification ?: return@withContext null
                 val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) ?: return@withContext null
-                if (style.messages.lastOrNull()?.senderPerson?.name?.toString()?.trim() != item.sender) return@withContext null
+                if (style.messages.lastOrNull()?.person?.name?.toString()?.trim() != item.sender) return@withContext null
                 val action = n.actions.orEmpty().singleOrNull { a ->
                     a.actionIntent.creatorPackage == item.pkg &&
                         (a.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY ||
