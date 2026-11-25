@@ -20,7 +20,11 @@
 
 填写服务地址和 Key 后，可以点击「查询可用模型」，再从结果里选择模型并保存。兼容服务没有开放模型目录时，可手动填写模型名。使用图片和屏幕需要支持图片输入。自定义 Base URL 指向你信任的供应商，模型密钥及请求内容会发送给该地址。工具声明可携带模型支持的并行调用。模型本身不支持工具、SSE 或图片时会报错。
 
+「测试连接和工具（可能计费）」会向填写的端点发起一组实际请求，验证所选模型是否能流式调用测试函数、接收函数结果并回复。会计入服务商实际用量。在兼容服务的文档确认支持 `stream_options.include_usage` 后，再启用「请求流式用量」。原生 Gemini 与 OpenAI 订阅分别解析各自协议的用量字段。用量美元值覆盖应用已内置公开单价的模型，未返回数据或未知单价时显示不可估算。速率窗口来自有效的 `x-ratelimit-remaining-tokens` 标头。跨服务没有统一余额查询，ChatGPT 订阅额度及各平台账单请在其账号侧查看。
+
 [OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling) · [Gemini 函数调用](https://ai.google.dev/gemini-api/docs/function-calling)
+
+[OpenAI API 公开定价](https://developers.openai.com/api/docs/pricing) · [Gemini API 公开定价](https://ai.google.dev/gemini-api/docs/pricing)
 
 ## 插件
 
@@ -34,7 +38,12 @@
 | Twitch | Client ID 与对应的 app 或 user OAuth access token | 使用 Twitch 开发者注册的应用获取 token。应用无需填写 Client Secret。token 到期后到设置替换 |
 | Brave Search | Brave Search API Key 与验证过的 HTTPS 查询端点 | 默认 `https://api.search.brave.com/res/v1/web/search`，自定义地址需接受 `X-Subscription-Token` 并返回 Brave JSON |
 | 哔哩哔哩、美团 | 哔哩哔哩网页索引选用 Brave，附近生活服务选用地图 | 同时提供对应网站的直接入口。没有开放服务凭据时仍能使用外部跳转 |
+| 微信 | 公开文章索引选用 Brave，分享需安装微信 | 当前版本通过 Android 分享界面交接；私人会话的通知访问在「自动任务」单独授权 |
+| 抖音 | 开放平台访问令牌，含 `video.search` 授权，关键词按平台规则登记 | 服务拒绝或无令牌时，提供官方搜索入口和原因 |
+| Gmail | 有 `https://www.googleapis.com/auth/gmail.readonly` 权限的用户 OAuth 访问令牌 | 填写短期访问令牌。到期后手动替换。进行只读搜索，最多读取 5 封邮件的主题、发件人、时间和服务返回的摘要 |
 
 [Google Places](https://developers.google.com/maps/documentation/places/web-service/text-search) · [Google Maps Static](https://developers.google.com/maps/documentation/maps-static/start) · [高德 Web 服务](https://lbs.amap.com/api/webservice/summary/) · [Steam Web API](https://partner.steamgames.com/doc/webapi/IPlayerService) · [YouTube Search](https://developers.google.com/youtube/v3/docs/search/list) · [Twitch API](https://dev.twitch.tv/docs/api/get-started/) · [Brave Web Search](https://api-dashboard.search.brave.com/api-reference/web/search/get)
+
+[抖音开放平台](https://developer.open-douyin.com/) · [Gmail 搜索消息](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list)
 
 设置密钥时按供应商支持的方式限定 API 与配额。Google Maps 等服务可能要求启用计费。安卓客户端的用户自有密钥使用本地加密，加密存储无法替代服务端的密钥配额与访问限制。正式分发若改为共享开发者密钥，需要另行部署和设计凭据代理。
