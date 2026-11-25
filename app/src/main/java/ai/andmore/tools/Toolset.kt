@@ -1,0 +1,212 @@
+package ai.andmore.tools
+
+import ai.andmore.agent.*
+import ai.andmore.device.*
+import ai.andmore.store.Preferences
+import java.time.ZonedDateTime
+import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+data class ServiceConfig(val preferences: Preferences, val secrets: Map<String, String>) {
+    fun secret(id: String) = secrets[id].orEmpty()
+}
+
+private fun prop(description: String, type: String = "string", vararg choices: String) =
+    obj("type" to type, "description" to description, "enum" to arr(choices.map(::JsonPrimitive)).takeIf { it.isNotEmpty() })
+
+private fun schema(vararg fields: Pair<String, JsonObject>, required: List<String> = emptyList()) =
+    obj("type" to "object", "properties" to obj(*fields), "required" to arr(required.map(::JsonPrimitive)).takeIf { it.isNotEmpty() })
+
+class Toolset(
+    private val device: DeviceActions, config: ServiceConfig, private val model: ModelConfig,
+    private val models: Models, http: Http
+) {
+    private val prefs = config.preferences
+    private val web = WebSearch(http, config.secret("brave").takeUnless { "web" in prefs.disabled }.orEmpty(), prefs.searchBase)
+    private val media = Media(http, config.secret("youtube"), config.secret("twitch_id"), config.secret("twitch_token"), web, prefs.disabled)
+    private val steam = Steam(http, prefs.country)
+    private val mapKey = config.secret(if (prefs.map == "高德地图") "amap" else "google_maps")
+    private val maps: Maps = if (prefs.map == "高德地图") Amap(http, mapKey) else GoogleMaps(http, mapKey)
+    private val locationLock = Mutex()
+    private var current: Result<Position>? = null
+    private var frame: Pair<String, Picture>? = null
+
+    private suspend fun location(): Position = locationLock.withLock {
+        (current ?: serviceAttempt { device.location() }.also { current = it }).getOrThrow()
+    }
+
+    private fun enabled(id: String, title: String) {
+        if (id in prefs.disabled) throw ServiceError("$title 插件已关闭")
+    }
+
+    private fun mapAvailable() {
+        enabled("maps", "地图")
+        if (mapKey.isBlank()) throw ServiceError("${maps.source} 未配置，请在插件中配置地图 API Key")
+    }
+
+    private fun placeQuery(args: JsonObject, restaurant: Boolean) = PlaceQuery(
+        args.str("query").ifBlank { if (restaurant) "餐厅" else "便利店" },
+        (args.int("radius_meters") ?: 2500).coerceIn(100, 10_000),
+        args.bool("open_now") == true,
+        args.num("min_rating"),
+        args.num("max_budget"),
+        restaurant && args.str("query").isBlank()
+    )
+
+    private suspend fun places(args: JsonObject, restaurant: Boolean): ToolResult {
+        mapAvailable()
+        val query = placeQuery(args, restaurant)
+        val found = maps.search(location(), query).filter { it.name.isNotBlank() }.take(10)
+        return ToolResult(maps.source, obj("query" to query.term, "radius_meters" to query.radius,
+            "places" to arr(found.map { it.data() }),
+            "budget_note" to "Google Maps 只提供价格等级，未应用金额筛选".takeIf { query.budget != null && maps is GoogleMaps }),
+            found.map { it.card() }, sensitive = true)
+    }
+
+    private fun mediaQuery(args: JsonObject) = MediaQuery(args.str("query"), args.str("platform").ifBlank { "all" },
+        args.str("game"), args.str("channel"), args.str("exclude_keywords"), args.bool("avoid_spoilers") == true)
+
+    fun tools(): List<Tool> {
+        val internet = setOf(Capability.INTERNET)
+        val screen = setOf(Capability.SCREEN)
+        val geo = setOf(Capability.INTERNET, Capability.LOCATION)
+        val open = setOf(Capability.EXTERNAL_LINK)
+        val placeFields = schema("query" to prop("地点或商品关键词"),
+            "radius_meters" to prop("最大直线距离，米", "integer"),
+            "open_now" to prop("只返回可判断在营业的商家", "boolean"),
+            "min_rating" to prop("最低评分 0 到 5", "number"),
+            "max_budget" to prop("人均预算人民币，高德支持", "number"))
+        val mediaFields = schema("query" to prop("搜索关键词"),
+            "platform" to prop("平台", "string", "all", "youtube", "twitch", "bilibili"),
+            "game" to prop("尽量使用游戏完整英文名"),
+            "channel" to prop("主播账号、YouTube @handle 或频道 ID"),
+            "exclude_keywords" to prop("排除关键词，用逗号分隔"),
+            "avoid_spoilers" to prop("根据标题与简介排除常见剧透关键词", "boolean"))
+        return listOf(
+            Tool("get_current_location", "获取手机定位", "请求当前 Android 定位、实际 provider、定位时间及城市区域。需用户授权。",
+                schema(), setOf(Capability.LOCATION), "Android 定位", 85_000) {
+                val p = location()
+                ToolResult("Android 定位", obj("latitude" to p.lat, "longitude" to p.lng, "accuracy_meters" to p.accuracy,
+                    "fix_time" to p.time, "provider" to p.provider, "city" to p.city.takeIf(String::isNotBlank),
+                    "district" to p.district.takeIf(String::isNotBlank)), sensitive = true)
+            },
+            Tool("get_local_time", "读取本地时间", "读取手机当前时间及系统时区。",
+                schema(), emptySet(), "Android 系统时钟") {
+                val now = ZonedDateTime.now()
+                ToolResult("Android 系统时钟", obj("time" to now.toString(), "zone" to now.zone.id), live = false)
+            },
+            Tool("search_nearby_places", "查询附近地点", "经授权用手机位置查商场、设施、便利店及其他附近地点。",
+                placeFields, geo, "地图", 105_000) { places(it, false) },
+            Tool("search_restaurants", "查询附近餐饮", "用真实手机定位找附近餐饮、冰淇淋或咖啡店，按距离、营业和评分筛选。",
+                placeFields, geo, "地图", 105_000) { places(it, true) },
+            Tool("get_place_details", "读取商家详情", "使用当前地图服务的 place_id 获取地址、营业时间、评分与地图链接。",
+                schema("place_id" to prop("地图 API 返回的地点 ID"), required = listOf("place_id")), internet, "地图") {
+                mapAvailable()
+                val place = maps.details(it.str("place_id"))
+                if (place.name.isBlank()) throw ServiceError("地图未返回有效地点详情")
+                ToolResult(maps.source, place.data(), listOf(place.card()), sensitive = true)
+            },
+            Tool("get_directions", "规划路线", "经定位授权查询驾车或步行路线。Google 支持地点 ID 或地址，高德支持地点 ID 或 GCJ-02 经度,纬度。",
+                schema("destination" to prop("地点 ID 或地址"), "mode" to prop("出行方式", "string", "walk", "drive"),
+                    required = listOf("destination")), geo, "地图", 105_000) {
+                mapAvailable()
+                maps.route(location(), it.str("destination"), it.str("mode").ifBlank { "walk" }).result()
+            },
+            Tool("capture_screen", "请求授权截图", "使用系统授权的屏幕共享获得内存中的截图引用。此步骤不发送画面给模型。",
+                schema(), screen, "Android MediaProjection", 85_000, serial = true) {
+                val id = UUID.randomUUID().toString()
+                frame = id to device.screenshot()
+                ToolResult("Android MediaProjection", obj("capture_id" to id), sensitive = true, live = false)
+            },
+            Tool("analyze_screen", "分析已授权画面", "分析本轮授权截图中可见的文字、商品、价格、配送费、送达时间、按钮。没有画面时先调用 capture_screen。",
+                schema("capture_id" to prop("capture_screen 返回的引用"),
+                    "question" to prop("要检查的画面信息"),
+                    "delivery" to prop("输出美团画面中可见的商品卡片", "boolean"), required = listOf("capture_id")),
+                screen + internet, "授权截图 · 视觉模型", 80_000, serial = true) {
+                val captured = frame?.takeIf { pair -> pair.first == it.str("capture_id") }?.second
+                    ?: throw ServiceError("截图引用不存在或已失效，请重新截图")
+                val delivery = it.bool("delivery") == true
+                val question = it.str("question").ifBlank { "说明画面中可见的页面和文字" }
+                val prompt = if (!delivery) question else question + """
+                    只输出一个 JSON 对象，不要 Markdown。字段 summary 为简述，products 为最多 6 项数组。
+                    每项包含 name、price、delivery_fee、eta、note，值为真实可见的原文字串，未知用空字符串。
+                    只有画面中确认是美团且看清名称的商品才列入 products。
+                """.trimIndent()
+                val answer = analyzePicture(models, model, captured, prompt)
+                val products = if (delivery) deliveryCards(answer) else emptyList()
+                ToolResult("授权截图 · 视觉模型", obj("observation" to answer.take(8_000),
+                    "note" to "基于截图识别，可能有视觉误读，请核对原页面"), products, sensitive = true, live = false)
+            },
+            Tool("search_steam_games", "搜索 Steam 商店", "搜索 Steam 游戏，以本地配置的商店地区查新发售、休闲游戏或折扣。",
+                schema("query" to prop("游戏标题或关键词"), "recent" to prop("按发售时间排序", "boolean"),
+                    "casual" to prop("限制休闲标签", "boolean"), "discounts" to prop("限制折扣", "boolean")),
+                internet, "Steam 商店") {
+                enabled("steam", "Steam")
+                steam.search(it.str("query"), it.bool("recent") == true, it.bool("casual") == true, it.bool("discounts") == true)
+            },
+            Tool("get_steam_library", "读取已关联游戏库", "查询用户在设置中关联的 Steam 游戏库与近期游玩记录。基于这些偏好推荐。",
+                schema(), internet, "Steam Web API") {
+                enabled("steam", "Steam")
+                steam.library(config.secret("steam"), prefs.steamId)
+            },
+            Tool("get_game_details", "查询 Steam 游戏详情", "按 Steam app_id 查地区价格、折扣、配置要求、语言、类型和公开评价。",
+                schema("app_id" to prop("Steam 游戏数字 ID", "integer"), required = listOf("app_id")),
+                internet, "Steam 商店", 32_000) {
+                enabled("steam", "Steam")
+                steam.details(it.int("app_id")?.takeIf { id -> id > 0 } ?: throw ServiceError("Steam 游戏 ID 无效"))
+            },
+            Tool("search_live_streams", "查询正在直播的频道", "从 Twitch/YouTube 查实时直播、游戏分类或主播开播状态；哔哩哔哩提供跳转。",
+                mediaFields, internet, "影音平台", 38_000) { media.find(mediaQuery(it), true) },
+            Tool("search_videos", "搜索视频", "从 YouTube、Twitch 和哔哩哔哩公开网页索引查视频，可按关键词避免剧透。",
+                mediaFields, internet, "影音平台", 38_000) { media.find(mediaQuery(it), false) },
+            Tool("search_food_delivery", "查询附近生活服务", "使用地图找附近商家并提供美团跳转。美团配送费、库存和送达时间只能经授权画面识别。",
+                placeFields, geo, "地图 · 美团跳转", 105_000) {
+                enabled("food", "生活服务")
+                val app = ResultCard(Kind.LINK, "在美团查看商品与配送", "美团", "https://i.meituan.com/",
+                    it.str("query"), detail = "仅平台入口 · 请在美团核对实时价格、库存和送达时间")
+                val result = serviceAttempt { places(it, true) }
+                result.getOrNull()?.let { matched ->
+                    matched.copy(source = "${matched.source} · 美团跳转", cards = matched.cards + app,
+                        data = JsonObject(matched.data + ("delivery_status" to JsonPrimitive("未接入美团配送数据"))))
+                } ?: ToolResult("美团跳转", cards = listOf(app),
+                    error = result.exceptionOrNull()?.let(::serviceMessage), live = false)
+            },
+            Tool("web_search", "搜索公开网页", "联网查询新闻、攻略、公开资料与产品信息，保留原始来源链接。",
+                schema("query" to prop("搜索词"), "freshness" to prop("时间范围：日、周、月、年", "string", "pd", "pw", "pm", "py"),
+                    required = listOf("query")), internet, "Brave Search") {
+                enabled("web", "Web Search")
+                val docs = web.search(it.str("query"), it.str("freshness").ifBlank { null })
+                ToolResult("Brave Search", obj("query" to it.str("query")), docs)
+            },
+            Tool("open_application", "请求打开应用", "仅用户明确要求打开时调用。展示确认后用 Intent 启动，失败回退 HTTPS。",
+                schema("app" to prop("应用", "string", *AppLinks.destinations.map { it.name }.toTypedArray()), required = listOf("app")),
+                open, "Android Intent", 55_000, serial = true) {
+                val destination = AppLinks.destinations.firstOrNull { d -> d.name == it.str("app") }
+                    ?: throw ServiceError("未知应用")
+                ToolResult("Android Intent", obj("result" to device.open(destination.home, destination, true)), live = false)
+            },
+            Tool("open_deep_link", "请求打开链接", "仅用户明确要求打开时调用。预览确认后由 Android 打开 HTTPS 目标，按应用可用性回退。",
+                schema("url" to prop("可信来源的 HTTPS URL"), required = listOf("url")),
+                open, "Android Intent", 55_000, serial = true) {
+                ToolResult("Android Intent", obj("result" to device.open(it.str("url"))), live = false)
+            }
+        )
+    }
+
+    private fun deliveryCards(answer: String): List<ResultCard> {
+        val content = answer.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val docs = runCatching { jsonObject(content)["products"].items() }.getOrDefault(emptyList())
+        return docs.take(6).mapNotNull { raw ->
+            val p = raw.fields()
+            val name = p.str("name").take(120).takeIf(String::isNotBlank) ?: return@mapNotNull null
+            ResultCard(Kind.PRODUCT, name, "用户授权的美团画面", "https://i.meituan.com/", "截图识别 · 请核对",
+                detail = listOfNotNull(p.str("delivery_fee").takeIf(String::isNotBlank)?.let { "配送费 $it" },
+                    p.str("eta").takeIf(String::isNotBlank)?.let { "页面预计 $it" },
+                    p.str("note").takeIf(String::isNotBlank)).joinToString(" · ").take(250),
+                price = p.str("price").take(45).ifBlank { null })
+        }
+    }
+}
