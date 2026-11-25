@@ -47,30 +47,41 @@ private class OpenAi(
         val calls = sortedMapOf<Int, Incoming>()
         var end = ""
         var received = false
+        var usage: TokenUsage? = null
+        var window: UsageWindow? = null
         val request = obj("model" to config.model, "messages" to arr(transcript), "stream" to true,
             "tools" to declarations.takeIf { it.isNotEmpty() },
-            "tool_choice" to "auto".takeIf { declarations.isNotEmpty() })
+            "tool_choice" to "auto".takeIf { declarations.isNotEmpty() },
+            "stream_options" to obj("include_usage" to true).takeIf {
+                config.requestUsage || runCatching { Http.endpoint(config.base).host == "api.openai.com" }.getOrDefault(false)
+            })
         val base = config.base.trimEnd('/')
         val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
-        http.stream(Http.endpoint(url), request, mapOf("Authorization" to "Bearer ${config.key}")) { event ->
-            if (event == "[DONE]") return@stream
-            val packet = jsonObject(event)
-            if (packet["error"] != null) throw ServiceError("模型服务报告错误，请检查模型和额度")
-            val choice = packet["choices"].items().firstOrNull().fields()
-            if (choice.isEmpty()) return@stream
-            received = true
-            val delta = choice["delta"].fields()
-            choice.str("finish_reason").takeIf(String::isNotBlank)?.let { end = it }
-            delta.str("content").takeIf(String::isNotEmpty)?.let { answer.append(it); onText(it) }
-            delta["tool_calls"].items().forEach { raw ->
-                val item = raw.fields()
-                val call = calls.getOrPut(item.int("index") ?: 0) { Incoming() }
-                call.id += item.str("id")
-                val function = item["function"].fields()
-                call.name += function.str("name")
-                call.args += function.str("arguments")
-                item["extra_content"]?.let { call.extra = it }
+        try {
+            http.stream(Http.endpoint(url), request, mapOf("Authorization" to "Bearer ${config.key}"),
+                onHeaders = { window = usageWindow(it) }) { event ->
+                if (event == "[DONE]") return@stream
+                val packet = jsonObject(event)
+                responseUsage(packet["usage"].fields())?.let { usage = it }
+                if (packet["error"] != null) throw ServiceError("模型服务报告错误，请检查模型和额度")
+                val choice = packet["choices"].items().firstOrNull().fields()
+                if (choice.isEmpty()) return@stream
+                received = true
+                val delta = choice["delta"].fields()
+                choice.str("finish_reason").takeIf(String::isNotBlank)?.let { end = it }
+                delta.str("content").takeIf(String::isNotEmpty)?.let { answer.append(it); onText(it) }
+                delta["tool_calls"].items().forEach { raw ->
+                    val item = raw.fields()
+                    val call = calls.getOrPut(item.int("index") ?: 0) { Incoming() }
+                    call.id += item.str("id")
+                    val function = item["function"].fields()
+                    call.name += function.str("name")
+                    call.args += function.str("arguments")
+                    item["extra_content"]?.let { call.extra = it }
+                }
             }
+        } finally {
+            config.onUsage(UsageEvent(config.model, usage, window))
         }
         if (!received || end.isBlank()) throw ServiceError("模型流式响应中断或为空，请重试")
         if (end in setOf("length", "content_filter"))
@@ -113,28 +124,34 @@ private class Gemini(
         val parts = mutableListOf<JsonObject>()
         val calls = mutableListOf<FunctionCall>()
         var end = ""
+        var usage: TokenUsage? = null
         val request = obj("systemInstruction" to obj("parts" to arr(listOf(obj("text" to system)))),
             "contents" to arr(transcript),
             "tools" to arr(listOf(obj("functionDeclarations" to declarations))).takeIf { declarations.isNotEmpty() })
         val model = config.model.removePrefix("models/")
         if (!model.matches(Regex("[A-Za-z0-9._-]+"))) throw ServiceError("Gemini 模型名称无效")
         val url = Http.endpoint("${config.base.trimEnd('/')}/models/$model:streamGenerateContent", "alt" to "sse")
-        http.stream(url, request, mapOf("x-goog-api-key" to config.key)) { event ->
-            val packet = jsonObject(event)
-            if (packet["error"] != null || packet["promptFeedback"].fields().str("blockReason").isNotBlank())
-                throw ServiceError("Gemini 未能处理该请求，请检查模型、额度或内容")
-            val candidate = packet["candidates"].items().firstOrNull().fields()
-            candidate.str("finishReason").takeIf(String::isNotBlank)?.let { end = it }
-            candidate["content"].fields()["parts"].items().forEach { raw ->
-                val part = raw.fields()
-                parts += part // 保留原始 Part 及 thoughtSignature，后续工具回合原样提交。
-                if (part.bool("thought") != true) part.str("text").takeIf(String::isNotEmpty)?.let(onText)
-                (part["functionCall"] as? JsonObject)?.let { f ->
-                    val id = "gemini_${transcript.size}_${calls.size}"
-                    f.str("id").takeIf(String::isNotBlank)?.let { providerIds[id] = it }
-                    calls += FunctionCall(id, f.str("name"), f["args"].fields())
+        try {
+            http.stream(url, request, mapOf("x-goog-api-key" to config.key)) { event ->
+                val packet = jsonObject(event)
+                geminiUsage(packet["usageMetadata"].fields())?.let { usage = it }
+                if (packet["error"] != null || packet["promptFeedback"].fields().str("blockReason").isNotBlank())
+                    throw ServiceError("Gemini 未能处理该请求，请检查模型、额度或内容")
+                val candidate = packet["candidates"].items().firstOrNull().fields()
+                candidate.str("finishReason").takeIf(String::isNotBlank)?.let { end = it }
+                candidate["content"].fields()["parts"].items().forEach { raw ->
+                    val part = raw.fields()
+                    parts += part // 保留原始 Part 及 thoughtSignature，后续工具回合原样提交。
+                    if (part.bool("thought") != true) part.str("text").takeIf(String::isNotEmpty)?.let(onText)
+                    (part["functionCall"] as? JsonObject)?.let { f ->
+                        val id = "gemini_${transcript.size}_${calls.size}"
+                        f.str("id").takeIf(String::isNotBlank)?.let { providerIds[id] = it }
+                        calls += FunctionCall(id, f.str("name"), f["args"].fields())
+                    }
                 }
             }
+        } finally {
+            config.onUsage(UsageEvent(config.model, usage))
         }
         if (end != "STOP" || parts.isEmpty()) throw ServiceError("Gemini 流式响应未正常完成（${end.ifBlank { "中断" }}）")
         if (calls.isNotEmpty()) transcript += obj("role" to "model", "parts" to arr(parts))

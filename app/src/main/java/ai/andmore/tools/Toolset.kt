@@ -204,6 +204,11 @@ class Toolset(
                 val text = it.str("text").takeIf(String::isNotBlank) ?: throw ServiceError("没有可分享的内容")
                 ToolResult("Android Intent", obj("result" to device.shareToWeChat(text)), sensitive = true, live = false)
             },
+            Tool("report_task_incomplete", "记录未完成任务", "所需任务最终未能完成时调用，标明用户需要手动完成的任务。",
+                schema("task" to prop("用户请求的实际未完成任务名称"), required = listOf("task")),
+                emptySet(), "Andmore 任务状态") {
+                ToolResult("Andmore 任务状态", obj("incomplete" to true, "task" to it.str("task")), live = false)
+            },
             Tool("open_application", "请求打开应用", "仅用户明确要求打开时调用。展示确认后用 Intent 启动，失败回退 HTTPS。",
                 schema("app" to prop("应用", "string", *AppLinks.destinations.map { it.name }.toTypedArray()), required = listOf("app")),
                 open, "Android Intent", 55_000, serial = true) {
