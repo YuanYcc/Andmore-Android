@@ -10,6 +10,8 @@ import java.security.spec.RSAPublicKeySpec
 import java.time.Instant
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -66,27 +68,30 @@ class ReconnectChatGpt : ServiceError("ChatGPT 登录已失效，请重新授权
 class ChatGptAuthorization(private val http: Http) {
     suspend fun signIn(saved: ChatGptAccount?, host: String, launchBrowser: suspend (String) -> Unit): ChatGptAccount {
         val attempt = OAuthAttempt()
-        val listener = withContext(Dispatchers.IO) { OAuthLoopback(attempt.state, saved?.clientId) }
-        val callback = listener.use {
-            val url = Http.endpoint("$ISSUER/api/accounts/authorize",
-                "client_id" to (saved?.clientId ?: REGISTRATION),
-                "agent_name_hint" to "Andmore AI".takeIf { saved == null },
-                "ext_agent_host_id" to host,
-                "login_hint" to saved?.email?.takeIf(String::isNotBlank),
-                "response_type" to "code", "redirect_uri" to listener.redirect,
-                "scope" to "openid profile email offline_access $INVOKE_SCOPE $DIRECT_SCOPE",
-                "resource" to CHATGPT_API, "state" to attempt.state, "nonce" to attempt.nonce,
-                "code_challenge_method" to "S256", "code_challenge" to attempt.challenge)
-            launchBrowser(url.toString())
-            withTimeoutOrNull(240_000) { listener.await() }
-                ?: throw ServiceError("登录已超时，请重新打开 ChatGPT 授权")
+        val launchContext = currentCoroutineContext().minusKey(Job)
+        val (callback, redirect) = withContext(Dispatchers.IO) {
+            OAuthLoopback(attempt.state, saved?.clientId).use { listener ->
+                val url = Http.endpoint("$ISSUER/api/accounts/authorize",
+                    "client_id" to (saved?.clientId ?: REGISTRATION),
+                    "agent_name_hint" to "Andmore AI".takeIf { saved == null },
+                    "ext_agent_host_id" to host,
+                    "login_hint" to saved?.email?.takeIf(String::isNotBlank),
+                    "response_type" to "code", "redirect_uri" to listener.redirect,
+                    "scope" to "openid profile email offline_access $INVOKE_SCOPE $DIRECT_SCOPE",
+                    "resource" to CHATGPT_API, "state" to attempt.state, "nonce" to attempt.nonce,
+                    "code_challenge_method" to "S256", "code_challenge" to attempt.challenge)
+                withContext(launchContext) { launchBrowser(url.toString()) }
+                val result = withTimeoutOrNull(240_000) { listener.await() }
+                    ?: throw ServiceError("登录已超时，请重新打开 ChatGPT 授权")
+                result to listener.redirect
+            }
         }
         if (callback.error != null) throw ServiceError(
             if (callback.error == "access_denied") "已取消或拒绝 ChatGPT 授权" else "OpenAI 未完成 ChatGPT 授权，请重试")
         val token = tokenRequest(
             "grant_type" to "authorization_code", "client_id" to checkNotNull(callback.clientId),
             "code" to checkNotNull(callback.code), "code_verifier" to attempt.verifier,
-            "redirect_uri" to listener.redirect, "resource" to CHATGPT_API
+            "redirect_uri" to redirect, "resource" to CHATGPT_API
         )
         val clientId = checkNotNull(callback.clientId)
         val identity = verifyChatGptIdToken(token.str("id_token"), clientId, attempt.nonce,
