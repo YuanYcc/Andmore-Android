@@ -77,7 +77,7 @@ object AppLinks {
             "bilibili" -> u.pathSegments.takeIf { it.firstOrNull() == "video" }?.getOrNull(1)
                 ?.takeIf { it.matches(Regex("BV[A-Za-z0-9]+")) }?.let { "bilibili://video/$it" }
             "amap" -> if (u.host == "uri.amap.com" && u.path == "/navigation" &&
-                u.getQueryParameter("to")?.split(',')?.take(2)?.all { it.toDoubleOrNull() != null } == true) {
+                u.getQueryParameter("to")?.split(',')?.takeIf { it.size >= 2 }?.take(2)?.all { it.toDoubleOrNull()?.isFinite() == true } == true) {
                 val to = u.getQueryParameter("to")!!.split(',')
                 Uri.Builder().scheme("androidamap").authority("route").path("plan")
                     .appendQueryParameter("sourceApplication", "Andmore AI")

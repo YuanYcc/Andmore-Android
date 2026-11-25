@@ -358,6 +358,25 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         activity.stopProjection()
     }
 
+    suspend fun mapImage(card: ResultCard, zoom: Int): ByteArray {
+        val lat = card.latitude ?: throw ServiceError("该结果没有地图坐标")
+        val lng = card.longitude ?: throw ServiceError("该结果没有地图坐标")
+        val z = zoom.coerceIn(9, 18).toString()
+        val id = if (card.source == "高德地图") "amap" else "google_maps"
+        val key = secretSnapshot(listOf(id))[id].orEmpty()
+        if (key.isBlank()) throw ServiceError("请先配置对应地图插件")
+        val url = when (card.source) {
+            "Google Maps" -> Http.endpoint("https://maps.googleapis.com/maps/api/staticmap",
+                "center" to "$lat,$lng", "zoom" to z, "size" to "600x375", "scale" to "1",
+                "markers" to "color:green|$lat,$lng", "key" to key)
+            "高德地图" -> Http.endpoint("https://restapi.amap.com/v3/staticmap",
+                "location" to "$lng,$lat", "zoom" to z, "size" to "600*375",
+                "markers" to "mid,,A:$lng,$lat", "key" to key)
+            else -> throw ServiceError("该来源未提供地图预览")
+        }
+        return http.image(url)
+    }
+
     fun preview(card: ResultCard): String? {
         val lat = card.latitude ?: return null
         val lng = card.longitude ?: return null

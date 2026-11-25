@@ -66,7 +66,7 @@ fun Markdown(value: String, open: (String) -> Unit) {
                         append("  ".repeat((depth - 1).coerceAtLeast(0)))
                         append(ordered?.let { "$it. " } ?: "• ")
                         children()
-                        if (length == 0 || this[length - 1] != '\n') append('\n')
+                        append('\n')
                     }
                     is HtmlInline -> append(node.literal)
                     is HtmlBlock -> append(node.literal)

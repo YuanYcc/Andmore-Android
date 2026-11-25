@@ -3,6 +3,8 @@ package ai.andmore.ui
 import ai.andmore.*
 import ai.andmore.agent.Kind
 import ai.andmore.agent.ResultCard
+import ai.andmore.agent.serviceAttempt
+import ai.andmore.agent.serviceMessage
 import ai.andmore.device.AppLinks
 import ai.andmore.device.ProjectionState
 import ai.andmore.store.Turn
@@ -55,6 +57,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
     val projection by vm.projection.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var mapCard by remember { mutableStateOf<ResultCard?>(null) }
     var draft by rememberSaveable(state.conversation.id) { mutableStateOf("") }
     val localView = LocalView.current
     val systemDark = isSystemInDarkTheme()
@@ -97,7 +100,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                                     starter = { draft = it },
                                     configure = { settings = "models" }
                                 )
-                            } else ConversationPane(state, openLink, vm::dismissError, vm::preview)
+                            } else ConversationPane(state, openLink, vm::dismissError) { mapCard = it }
                         }
                         Composer(draft, { draft = it }, state, projection, {
                             pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -140,6 +143,11 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                     sheet = null
                     if (!state.modelReady) settings = "models" else vm.analyzeScreen(activity, continuous, question)
                 }, { vm.stopScreen(activity) })
+            }
+        }
+        mapCard?.let { card ->
+            ModalBottomSheet(onDismissRequest = { mapCard = null }) {
+                MapSheet(card, vm, openLink)
             }
         }
         state.link?.let { request ->
@@ -344,7 +352,7 @@ private fun ScreenSheet(state: UiState, projection: ProjectionState, activity: M
 
 @Composable
 private fun ConversationPane(state: UiState, open: (String) -> Unit, dismiss: () -> Unit,
-                             preview: (ResultCard) -> String?) {
+                             preview: (ResultCard) -> Unit) {
     val position = rememberLazyListState()
     val atBottom = !position.canScrollForward
     LaunchedEffect(state.conversation.turns.size, state.streaming.length, state.runningTools.size, state.cards.size) {
@@ -375,7 +383,7 @@ private fun ConversationPane(state: UiState, open: (String) -> Unit, dismiss: ()
 }
 
 @Composable
-private fun TurnBubble(turn: Turn, open: (String) -> Unit, preview: (ResultCard) -> String?) {
+private fun TurnBubble(turn: Turn, open: (String) -> Unit, preview: (ResultCard) -> Unit) {
     val c = MaterialTheme.colorScheme
     if (turn.role == "user") {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -429,9 +437,9 @@ private fun ToolStatus(values: List<Progress>, busy: Boolean) {
 }
 
 @Composable
-private fun Cards(cards: List<ResultCard>, open: (String) -> Unit, preview: (ResultCard) -> String?) {
+private fun Cards(cards: List<ResultCard>, open: (String) -> Unit, preview: (ResultCard) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        cards.forEach { card -> ResultTile(card, open, preview(card)) }
+        cards.forEach { card -> ResultTile(card, open) { preview(card) } }
     }
 }
 
@@ -446,7 +454,7 @@ private fun cardIcon(kind: Kind) = when (kind) {
 }
 
 @Composable
-private fun ResultTile(card: ResultCard, open: (String) -> Unit, map: String?) {
+private fun ResultTile(card: ResultCard, open: (String) -> Unit, map: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val showImage = card.image?.takeIf(AppLinks::validHttps)
     Surface(shape = medium, border = BorderStroke(1.dp, c.outlineVariant), color = c.surface,
@@ -471,9 +479,10 @@ private fun ResultTile(card: ResultCard, open: (String) -> Unit, map: String?) {
             if (card.detail.isNotBlank()) Text(card.detail, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
             val meta = listOfNotNull(card.price, card.rating?.let { "★ $it" }).joinToString("   ")
             if (meta.isNotBlank()) Text(meta, color = c.primary, style = MaterialTheme.typography.labelMedium)
-            if (map != null || card.navigation != null) {
+            val hasPoint = card.latitude != null && card.longitude != null
+            if (hasPoint || card.navigation != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    map?.let { TextButton(onClick = { open(it) }) { Text("查看地图") } }
+                    if (hasPoint) TextButton(onClick = map) { Text("查看地图") }
                     card.navigation?.let { TextButton(onClick = { open(it) }) { Text("导航") } }
                 }
             }
@@ -509,5 +518,40 @@ private fun HistorySheet(state: UiState, vm: AndmoreViewModel, dismiss: () -> Un
         AlertDialog(onDismissRequest = { delete = null }, title = { Text("删除这段对话？") },
             confirmButton = { TextButton(onClick = { vm.deleteHistory(id); delete = null }) { Text("删除") } },
             dismissButton = { TextButton(onClick = { delete = null }) { Text("取消") } })
+    }
+}
+
+
+@Composable
+private fun MapSheet(card: ResultCard, vm: AndmoreViewModel, open: (String) -> Unit) {
+    var zoom by remember(card) { mutableIntStateOf(15) }
+    var image by remember(card) { mutableStateOf<ByteArray?>(null) }
+    var error by remember(card) { mutableStateOf<String?>(null) }
+    var loading by remember(card) { mutableStateOf(false) }
+    LaunchedEffect(card, zoom) {
+        loading = true
+        error = null
+        serviceAttempt { vm.mapImage(card, zoom) }.onSuccess { image = it }
+            .onFailure { image = null; error = serviceMessage(it) }
+        loading = false
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(card.title, style = MaterialTheme.typography.titleLarge)
+        Text(card.source, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Box(Modifier.fillMaxWidth().aspectRatio(1.6f).clip(medium).background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center) {
+            val data = image
+            if (data != null) AsyncImage(data, "地图预览", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            if (loading) CircularProgressIndicator()
+            else error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            IconButton(onClick = { zoom-- }, enabled = zoom > 9) { Icon(Icons.Outlined.Remove, "缩小地图") }
+            IconButton(onClick = { zoom++ }, enabled = zoom < 18) { Icon(Icons.Outlined.Add, "放大地图") }
+            Spacer(Modifier.weight(1f))
+            val target = vm.preview(card) ?: card.url
+            TextButton(onClick = { open(target) }) { Text("在地图应用打开") }
+        }
     }
 }
