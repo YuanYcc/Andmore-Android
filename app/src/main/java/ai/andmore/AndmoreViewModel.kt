@@ -46,7 +46,9 @@ data class UiState(
     val chatGptIdentities: List<ChatGptIdentity> = emptyList(),
     val chatGptModels: List<ModelChoice> = emptyList(),
     val chatGptModelOwner: String? = null,
-    val chatGptBusy: Boolean = false
+    val chatGptBusy: Boolean = false,
+    val chatGptSigningIn: Boolean = false,
+    val chatGptCatalogLoading: Boolean = false
 ) {
     val chatGptAccount get() = chatGptIdentities.firstOrNull { it.clientId == preferences.chatGptAccount }
     val modelProfiles get() = preferences.profiles + Profile(CHATGPT_PROFILE, "ChatGPT 订阅", CHATGPT_NAME,
@@ -125,7 +127,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            chatGptAccounts.identities.collect { entries -> mutable.update { it.copy(chatGptIdentities = entries) } }
+            withContext(Dispatchers.IO) { chatGptAccounts }.identities.collect { entries -> mutable.update { it.copy(chatGptIdentities = entries) } }
         }
         viewModelScope.launch {
             ProjectionService.state.collect { screen ->
@@ -243,9 +245,10 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         if (chatGptJob?.isActive == true) return
         chatGptRefresh?.cancel()
         chatGptJob = viewModelScope.launch {
-            mutable.update { it.copy(chatGptBusy = true) }
+            mutable.update { it.copy(chatGptBusy = true, chatGptSigningIn = true) }
             try {
                 val id = chatGptAccounts.signIn(clientId) { url -> openBrowser(url) }
+                mutable.update { it.copy(chatGptSigningIn = false) }
                 activateChatGpt(id)
                 if (chatGptAccounts.identities.value.firstOrNull { it.clientId == id }?.planAllowed == true) {
                     notice("ChatGPT 已登录，正在读取可用模型")
@@ -256,18 +259,19 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 notice(serviceMessage(e))
             } finally {
-                mutable.update { it.copy(chatGptBusy = false) }
+                mutable.update { it.copy(chatGptBusy = false, chatGptSigningIn = false) }
             }
         }
     }
 
     fun cancelChatGptSignIn() {
-        chatGptJob?.cancel()
+        if (state.value.chatGptSigningIn) chatGptJob?.cancel()
     }
 
     fun selectChatGptAccount(id: String) {
         if (state.value.chatGptBusy || state.value.chatGptIdentities.none { it.clientId == id }) return
         chatGptRefresh?.cancel()
+        chatGptRefresh = null
         activateChatGpt(id)
         if (state.value.chatGptAccount?.planAllowed == true) reloadChatGptModels()
     }
@@ -275,7 +279,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private fun activateChatGpt(id: String) {
         val old = state.value
         if (old.profile.id == CHATGPT_PROFILE && old.chatGptAccount?.clientId != id) stopChatGptRequests()
-        mutable.update { it.copy(chatGptModels = emptyList(), chatGptModelOwner = null,
+        mutable.update { it.copy(chatGptModels = emptyList(), chatGptModelOwner = null, chatGptCatalogLoading = false,
             chatGptIdentities = chatGptAccounts.identities.value) }
         updatePreferences { it.copy(active = CHATGPT_PROFILE, chatGptAccount = id) }
     }
@@ -313,11 +317,15 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         val entry = state.value.chatGptAccount ?: return
         if (!entry.planAllowed || chatGptRefresh?.isActive == true || state.value.chatGptBusy) return
         chatGptRefresh = viewModelScope.launch {
-            mutable.update { it.copy(chatGptBusy = true) }
+            mutable.update { it.copy(chatGptCatalogLoading = true) }
             try { loadChatGptModels(entry.clientId) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { notice(serviceMessage(e)) }
-            finally { mutable.update { it.copy(chatGptBusy = false) } }
+            finally {
+                mutable.update {
+                    if (it.preferences.chatGptAccount == entry.clientId) it.copy(chatGptCatalogLoading = false) else it
+                }
+            }
         }
     }
 

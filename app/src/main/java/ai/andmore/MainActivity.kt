@@ -5,6 +5,7 @@ import ai.andmore.device.*
 import ai.andmore.ui.AndmoreApp
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -74,6 +75,16 @@ class MainActivity : ComponentActivity(), DeviceActions {
         pendingScreen?.complete(false)
         pendingLink?.complete(false)
         super.onDestroy()
+    }
+
+    fun connectChatGpt(clientId: String? = null) {
+        vm.signInChatGpt(clientId) { authorization ->
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorization)).addCategory(Intent.CATEGORY_BROWSABLE))
+            } catch (_: ActivityNotFoundException) {
+                throw ServiceError("需要系统浏览器才能继续 ChatGPT 登录")
+            }
+        }
     }
 
     fun openSettings() {

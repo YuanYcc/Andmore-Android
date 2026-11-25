@@ -35,8 +35,12 @@ class AndroidSmokeTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             assertTrue(Build.VERSION.SDK_INT >= 33)
             text("Andmore AI")
-            text("配置模型以开始对话").click()
+            text("Continue with ChatGPT")
+            text("使用 API Key").click()
             text("模型连接")
+            text("查询可用模型")
+            text("ChatGPT 订阅").click()
+            text("Continue with ChatGPT")
             text("插件").click()
             text("服务插件")
             text("地图与附近")
