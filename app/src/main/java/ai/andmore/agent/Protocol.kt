@@ -26,7 +26,7 @@ fun jsonObject(raw: String): JsonObject =
 @Serializable
 enum class Kind(val label: String) {
     GAME("游戏"), VIDEO("视频"), LIVE("直播"), MAP("地图"), PLACE("商家"), PRODUCT("商品"),
-    WEB("来源"), LINK("跳转")
+    WEB("来源"), LINK("跳转"), EMAIL("邮件")
 }
 
 @Serializable

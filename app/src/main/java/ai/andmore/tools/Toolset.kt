@@ -27,6 +27,7 @@ class Toolset(
     private val prefs = config.preferences
     private val web = WebSearch(http, config.secret("brave").takeUnless { "web" in prefs.disabled }.orEmpty(), prefs.searchBase)
     private val media = Media(http, config.secret("youtube"), config.secret("twitch_id"), config.secret("twitch_token"), web, prefs.disabled)
+    private val platforms = DailyPlatforms(http, web)
     private val steam = Steam(http, prefs.country)
     private val mapKey = config.secret(if (prefs.map == "高德地图") "amap" else "google_maps")
     private val maps: Maps = if (prefs.map == "高德地图") Amap(http, mapKey) else GoogleMaps(http, mapKey)
@@ -180,6 +181,28 @@ class Toolset(
                 enabled("web", "Web Search")
                 val docs = web.search(it.str("query"), it.str("freshness").ifBlank { null })
                 ToolResult("Brave Search", obj("query" to it.str("query")), docs)
+            },
+            Tool("search_douyin_videos", "搜索抖音视频", "用已授权的抖音关键词 API 搜索，未配置时返回平台入口。",
+                schema("query" to prop("已注册的抖音搜索关键词"), required = listOf("query")), internet, "抖音开放平台") {
+                enabled("douyin", "抖音")
+                platforms.douyin(it.str("query").take(160), config.secret("douyin"))
+            },
+            Tool("search_wechat_articles", "搜索微信公众号文章", "通过网页索引搜索公开公众号文章。",
+                schema("query" to prop("搜索关键词"), required = listOf("query")), internet, "微信公众号公开网页索引") {
+                enabled("wechat", "微信")
+                platforms.wechatArticles(it.str("query"))
+            },
+            Tool("search_gmail_messages", "查询 Gmail 邮件", "仅用户明确要求查询邮件时调用。使用用户授权的 Gmail 查询条件，只读取主题、发件人、时间和可用摘要。",
+                schema("query" to prop("Gmail 搜索语法，例如 is:unread 或 from:someone@example.com")),
+                internet, "Gmail API", 45_000) {
+                enabled("gmail", "Gmail")
+                platforms.gmail(it.str("query"), config.secret("gmail"))
+            },
+            Tool("share_to_wechat", "请求微信分享", "仅用户明确要求分享时调用。用户确认内容后打开微信分享界面，由用户选择接收人。",
+                schema("text" to prop("要分享的明文内容"), required = listOf("text")), open, "Android Intent", 55_000, serial = true) {
+                enabled("wechat", "微信")
+                val text = it.str("text").takeIf(String::isNotBlank) ?: throw ServiceError("没有可分享的内容")
+                ToolResult("Android Intent", obj("result" to device.shareToWeChat(text)), sensitive = true, live = false)
             },
             Tool("open_application", "请求打开应用", "仅用户明确要求打开时调用。展示确认后用 Intent 启动，失败回退 HTTPS。",
                 schema("app" to prop("应用", "string", *AppLinks.destinations.map { it.name }.toTypedArray()), required = listOf("app")),

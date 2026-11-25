@@ -75,6 +75,11 @@ val plugins = listOf(
     Plugin("youtube", "YouTube", "搜索视频、频道与正在播出的直播", listOf("youtube" to "YouTube Data API Key")),
     Plugin("twitch", "Twitch", "查询游戏分类和频道直播状态",
         listOf("twitch_id" to "Client ID", "twitch_token" to "OAuth Token")),
+    Plugin("douyin", "抖音", "授权关键词查询及分享链接跳转",
+        listOf("douyin" to "抖音 video.search OAuth 访问令牌")),
+    Plugin("wechat", "微信", "公开公众号索引和系统分享"),
+    Plugin("gmail", "Gmail", "使用有权读邮件的 Google OAuth 令牌",
+        listOf("gmail" to "Gmail OAuth 访问令牌")),
     Plugin("bilibili", "哔哩哔哩", "网页索引查视频，直播通过平台链接查看"),
     Plugin("food", "美团与生活服务", "地图商家、外部跳转及授权画面识别"),
     Plugin("web", "Web Search", "保留实时搜索结果和原始来源链接", listOf("brave" to "Brave Search API Key"))
@@ -556,7 +561,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     ).containsMatchIn(text)
 
     private companion object {
-        val privateTools = setOf("获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
+        val privateTools = setOf("查询 Gmail 邮件", "请求微信分享", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
             "分析已授权画面", "查询附近生活服务", "读取已关联游戏库", "读取商家详情")
     }
 }

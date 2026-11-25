@@ -6,6 +6,7 @@ import ai.andmore.agent.ServiceError
 interface DeviceActions {
     suspend fun location(): Position
     suspend fun screenshot(): Picture
+    suspend fun shareToWeChat(text: String): String = throw ServiceError("当前设备无法打开微信分享")
     suspend fun open(url: String, destination: Destination? = null, launcher: Boolean = false): String
 }
 

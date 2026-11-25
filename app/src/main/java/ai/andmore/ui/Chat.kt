@@ -483,6 +483,7 @@ private fun cardIcon(kind: Kind) = when (kind) {
     Kind.LIVE -> Icons.Outlined.LiveTv
     Kind.MAP, Kind.PLACE -> Icons.Outlined.Place
     Kind.PRODUCT -> Icons.Outlined.ShoppingBag
+    Kind.EMAIL -> Icons.Outlined.Email
     Kind.WEB -> Icons.Outlined.TravelExplore
     Kind.LINK -> Icons.AutoMirrored.Outlined.OpenInNew
 }

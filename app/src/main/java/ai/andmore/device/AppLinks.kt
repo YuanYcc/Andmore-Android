@@ -14,6 +14,9 @@ object AppLinks {
         Destination("steam", "Steam", "com.valvesoftware.android.steam.community", "https://store.steampowered.com/"),
         Destination("bilibili", "哔哩哔哩", "tv.danmaku.bili", "https://m.bilibili.com/"),
         Destination("youtube", "YouTube", "com.google.android.youtube", "https://www.youtube.com/"),
+        Destination("douyin", "抖音", "com.ss.android.ugc.aweme", "https://www.douyin.com/"),
+        Destination("wechat", "微信", "com.tencent.mm", "https://weixin.qq.com/"),
+        Destination("gmail", "Gmail", "com.google.android.gm", "https://mail.google.com/"),
         Destination("twitch", "Twitch", "tv.twitch.android.app", "https://www.twitch.tv/"),
         Destination("google_maps", "Google Maps", "com.google.android.apps.maps", "https://www.google.com/maps/"),
         Destination("amap", "高德地图", "com.autonavi.minimap", "https://www.amap.com/"),
@@ -35,6 +38,9 @@ object AppLinks {
             matches("steampowered.com") || matches("steamcommunity.com") -> "steam"
             matches("bilibili.com") || matches("b23.tv") -> "bilibili"
             matches("youtube.com") || matches("youtu.be") -> "youtube"
+            matches("douyin.com") || matches("iesdouyin.com") -> "douyin"
+            host == "mail.google.com" -> "gmail"
+            matches("weixin.qq.com") -> "wechat"
             matches("twitch.tv") -> "twitch"
             matches("amap.com") -> "amap"
             matches("google.com") && Uri.parse(url).path.orEmpty().startsWith("/maps") || matches("maps.app.goo.gl") -> "google_maps"

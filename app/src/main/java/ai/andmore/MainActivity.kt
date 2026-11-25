@@ -165,17 +165,34 @@ class MainActivity : ComponentActivity(), DeviceActions {
         stopService(Intent(this, ProjectionService::class.java))
     }
 
-    override suspend fun open(url: String, destination: Destination?, launcher: Boolean): String =
+    override suspend fun open(url: String, destination: Destination?, launcher: Boolean): String {
+        if (!AppLinks.validHttps(url)) throw ServiceError("无法打开无效链接")
+        return confirmExternal(destination?.title ?: "外部链接", url) {
+            openFromUser(url, destination ?: AppLinks.preferred(url), launcher)
+        }
+    }
+
+    override suspend fun shareToWeChat(text: String): String =
+        confirmExternal("微信分享", text) {
+            try {
+                startActivity(Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, text).setPackage("com.tencent.mm"))
+                "已将内容交给微信分享界面，请在微信选择接收人"
+            } catch (_: ActivityNotFoundException) {
+                throw ServiceError("微信未安装或当前版本不支持此分享方式")
+            }
+        }
+
+    private suspend fun confirmExternal(title: String, details: String, action: () -> String): String =
         withContext(Dispatchers.Main.immediate) {
-            if (!AppLinks.validHttps(url)) throw ServiceError("无法打开无效链接")
             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-                throw ServiceError("返回 Andmore AI 后可确认外部跳转")
+                throw ServiceError("返回 Andmore AI 后可确认外部操作")
             val waiter = CompletableDeferred<Boolean>()
             pendingLink = waiter
-            vm.askLink(LinkConfirmation(destination?.title ?: "外部链接", url) { waiter.complete(it) })
+            vm.askLink(LinkConfirmation(title, details) { waiter.complete(it) })
             try {
-                if (withTimeoutOrNull(48_000) { waiter.await() } != true) throw ServiceError("用户未确认外部跳转")
-                openFromUser(url, destination ?: AppLinks.preferred(url), launcher)
+                if (withTimeoutOrNull(48_000) { waiter.await() } != true) throw ServiceError("用户未确认外部操作")
+                action()
             } finally {
                 pendingLink = null
                 vm.askLink(null)
