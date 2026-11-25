@@ -47,8 +47,11 @@ data class ResultCard(
 
 data class Picture(val base64: String, val mime: String = "image/jpeg")
 data class Message(val role: String, val text: String, val picture: Picture? = null)
-data class ModelConfig(val provider: String, val base: String, val key: String, val model: String) {
-    val ready get() = key.isNotBlank() && base.isNotBlank() && model.isNotBlank()
+data class ModelConfig(
+    val provider: String, val base: String, val key: String, val model: String,
+    val accessToken: (suspend () -> String)? = null
+) {
+    val ready get() = (accessToken != null || key.isNotBlank()) && base.isNotBlank() && model.isNotBlank()
 }
 
 open class ServiceError(message: String) : Exception(message)
