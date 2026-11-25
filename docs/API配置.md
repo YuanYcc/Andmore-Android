@@ -21,9 +21,9 @@
 | Google Maps | Google Cloud 地图 Key，启用 Places API (New)、Routes API 和 Maps Static API | 商家、营业信息、地图预览和步行或驾车路线。Maps Static 只在打开预览时请求。计费项目及内容展示条款取决于帐号与地区 |
 | 高德地图 | Web 服务 API Key，允许 POI 2.0、坐标转换、路径规划及静态地图 | 设备 WGS-84 坐标先经高德转换为 GCJ-02。根据服务返回筛选人均及营业时段 |
 | Steam 公开商店 | 无需 Key，默认地区 `HK` | 可换合法两位代码，例如 `US`、`JP`。价格取决于 Steam 的响应与区域识别 |
-| Steam 游戏库 | 本人或有权查询的 SteamID64 及 Steam Web API Key | 手动把账号关联到本机；Steam 资料和游戏详情须向 API Key 的访问身份可见 |
-| YouTube | 启用 YouTube Data API v3 的 Key | 视频与直播搜索；可用频道 ID 或 @handle 查询 |
-| Twitch | Client ID 与对应的 app 或 user OAuth access token | 使用 Twitch 开发者注册的应用获取 token。应用无需填写 Client Secret；token 到期后到设置替换 |
+| Steam 游戏库 | 本人或有权查询的 SteamID64 及 Steam Web API Key | 手动把账号关联到本机。Steam 资料和游戏详情须向 API Key 的访问身份可见 |
+| YouTube | 启用 YouTube Data API v3 的 Key | 视频与直播搜索。可用频道 ID 或 @handle 查询 |
+| Twitch | Client ID 与对应的 app 或 user OAuth access token | 使用 Twitch 开发者注册的应用获取 token。应用无需填写 Client Secret。token 到期后到设置替换 |
 | Brave Search | Brave Search API Key 与验证过的 HTTPS 查询端点 | 默认 `https://api.search.brave.com/res/v1/web/search`，自定义地址需接受 `X-Subscription-Token` 并返回 Brave JSON |
 | 哔哩哔哩、美团 | 哔哩哔哩网页索引选用 Brave，附近生活服务选用地图 | 同时提供对应网站的直接入口。没有开放服务凭据时仍能使用外部跳转 |
 
