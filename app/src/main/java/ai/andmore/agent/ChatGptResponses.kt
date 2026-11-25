@@ -67,7 +67,7 @@ internal class ChatGptResponses(
             }
         }
         finally {
-            config.onUsage(UsageEvent(config.model, usage))
+            config.onUsage(UsageEvent(completed?.str("model").orEmpty().ifBlank { config.model }, usage))
         }
         val response = completed ?: throw ServiceError("ChatGPT 流式响应中断，请重试")
         if (response.str("status") != "completed") throw ServiceError("ChatGPT 没有返回完整回复")

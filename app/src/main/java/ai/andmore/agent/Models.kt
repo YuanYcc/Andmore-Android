@@ -48,6 +48,7 @@ private class OpenAi(
         var end = ""
         var received = false
         var usage: TokenUsage? = null
+        var reportedModel = config.model
         var window: UsageWindow? = null
         val request = obj("model" to config.model, "messages" to arr(transcript), "stream" to true,
             "tools" to declarations.takeIf { it.isNotEmpty() },
@@ -62,6 +63,7 @@ private class OpenAi(
                 onHeaders = { window = usageWindow(it) }) { event ->
                 if (event == "[DONE]") return@stream
                 val packet = jsonObject(event)
+                packet.str("model").takeIf(String::isNotBlank)?.let { reportedModel = it }
                 responseUsage(packet["usage"].fields())?.let { usage = it }
                 if (packet["error"] != null) throw ServiceError("模型服务报告错误，请检查模型和额度")
                 val choice = packet["choices"].items().firstOrNull().fields()
@@ -81,7 +83,7 @@ private class OpenAi(
                 }
             }
         } finally {
-            config.onUsage(UsageEvent(config.model, usage, window))
+            config.onUsage(UsageEvent(reportedModel, usage, window))
         }
         if (!received || end.isBlank()) throw ServiceError("模型流式响应中断或为空，请重试")
         if (end in setOf("length", "content_filter"))
@@ -125,6 +127,7 @@ private class Gemini(
         val calls = mutableListOf<FunctionCall>()
         var end = ""
         var usage: TokenUsage? = null
+        var reportedModel = config.model
         val request = obj("systemInstruction" to obj("parts" to arr(listOf(obj("text" to system)))),
             "contents" to arr(transcript),
             "tools" to arr(listOf(obj("functionDeclarations" to declarations))).takeIf { declarations.isNotEmpty() })
@@ -134,6 +137,7 @@ private class Gemini(
         try {
             http.stream(url, request, mapOf("x-goog-api-key" to config.key)) { event ->
                 val packet = jsonObject(event)
+                packet.str("modelVersion").takeIf(String::isNotBlank)?.let { reportedModel = it }
                 geminiUsage(packet["usageMetadata"].fields())?.let { usage = it }
                 if (packet["error"] != null || packet["promptFeedback"].fields().str("blockReason").isNotBlank())
                     throw ServiceError("Gemini 未能处理该请求，请检查模型、额度或内容")
@@ -151,7 +155,7 @@ private class Gemini(
                 }
             }
         } finally {
-            config.onUsage(UsageEvent(config.model, usage))
+            config.onUsage(UsageEvent(reportedModel, usage))
         }
         if (end != "STOP" || parts.isEmpty()) throw ServiceError("Gemini 流式响应未正常完成（${end.ifBlank { "中断" }}）")
         if (calls.isNotEmpty()) transcript += obj("role" to "model", "parts" to arr(parts))

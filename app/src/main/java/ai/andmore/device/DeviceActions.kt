@@ -7,8 +7,12 @@ interface DeviceActions {
     suspend fun location(): Position
     suspend fun screenshot(): Picture
     suspend fun shareToWeChat(text: String): String = throw ServiceError("当前设备无法打开微信分享")
+    suspend fun readUserDocument(): UserDocument = throw ServiceError("当前设备无法选择文件")
+    suspend fun openVpnSettings(): String = throw ServiceError("当前设备无法打开 VPN 设置")
     suspend fun open(url: String, destination: Destination? = null, launcher: Boolean = false): String
 }
+
+data class UserDocument(val name: String, val contents: String)
 
 suspend fun analyzePicture(
     models: ai.andmore.agent.Models,

@@ -1,0 +1,73 @@
+package ai.andmore
+
+import ai.andmore.agent.*
+import ai.andmore.automation.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class AutomationUsageTest {
+    private val message = IncomingMessage("notice", "android-key", "com.tencent.mm", "小林", "订单 ABC，晚上九点见", 1)
+
+    @Test
+    fun sparseOrUnknownClassificationKeepsMessagesAndOnlyApprovedReasonsReject() {
+        val sales = message.copy(id = "sale")
+        val carrierProblem = message.copy(id = "carrier")
+        val decisions = decodeTriage("""{"items":[{"id":"notice","tier":"ASTRA"},{"id":"sale","reject":"sales"},{"id":"carrier","reject":"carrier"}]}""",
+            listOf(message, sales, carrierProblem))
+        assertEquals(Triage(true, Tier.ASTRA), decisions[message.id])
+        assertEquals(Triage(false, Tier.LUNA), decisions[sales.id])
+        assertEquals(Triage(true, Tier.LUNA), decisions[carrierProblem.id])
+        assertEquals(Triage(), decodeTriage("无效格式", listOf(message))[message.id])
+    }
+
+    @Test
+    fun notificationFieldsRedactionsAndExactSenderGateAreIndependent() {
+        val settings = AutomationSettings(enabled = true, apps = setOf(message.pkg), contacts = "小林\n 小黄 ",
+            includeSender = false, redact = "abc", sendReplies = true)
+        assertTrue(settings.replyAllowed(message))
+        assertFalse(settings.replyAllowed(message.copy(sender = "小林同学")))
+        assertFalse(settings.replyAllowed(message.copy(group = true)))
+        assertFalse(settings.replyAllowed(message.copy(pkg = "com.google.android.gm")))
+        assertFalse(settings.copy(contacts = "").replyAllowed(message))
+        val submitted = settings.textForModel(message.copy(edited = true, body = "改成了 abc"))
+        assertEquals("来源应用：微信\n消息：改成了 [已隐藏]", submitted)
+        assertEquals("来源应用：微信", settings.copy(includeBody = false).textForModel(message))
+    }
+
+    @Test
+    fun usageSumsReportedCallsAtTheirOwnPricesAndOmitsMixedRateWindows() {
+        val meter = UsageMeter()
+        meter.record(UsageEvent("gpt-6-luna", TokenUsage(1_000_000, 100_000, 500_000, 100_000)))
+        meter.record(UsageEvent("gpt-6.2-sol-2026-09-01", TokenUsage(10_000, 2_000), UsageWindow(400, "2s")))
+        val actual = meter.summary()!!
+        assertEquals("0.23", actual.usd)
+        assertEquals(1_010_000L, actual.input)
+        assertEquals(102_000L, actual.output)
+        assertNull(actual.tokensRemaining)
+        meter.record(UsageEvent("gpt-6.2-sol", null))
+        assertNull(meter.summary()?.usd)
+        assertNull(meter.summary()?.input)
+    }
+
+    @Test
+    fun geminiReasoningTokensAndUnknownPricingAreDistinguished() {
+        val usage = geminiUsage(obj("promptTokenCount" to 200, "candidatesTokenCount" to 14,
+            "thoughtsTokenCount" to 20, "toolUsePromptTokenCount" to 50, "cachedContentTokenCount" to 125))
+        assertEquals(TokenUsage(250, 34, 125), usage)
+        assertNull(estimateUsd("unlisted", usage!!))
+        val meter = UsageMeter()
+        meter.record(UsageEvent("unlisted", usage, UsageWindow(120, "5s")))
+        val label = meter.summary()!!.label()
+        assertTrue(label.contains("不可估算"))
+        assertTrue(label.contains("模型速率窗口剩余 120 Token"))
+        assertFalse(label.contains("余额"))
+    }
+
+    @Test
+    fun failureMessageUsesActualTaskAndFitsAVisibleSingleLine() {
+        assertEquals("本次任务微信重要消息未能完成，请手动完成",
+            AutomationReport(message.id, message.title, "错误", 1, failed = true).failure)
+        assertEquals("本次任务查看小林的消息未能完成，请手动完成", incompleteLine("查看小林的消息\n后接描述"))
+        assertNull(AutomationReport(message.id, message.title, "成功", 1).failure)
+    }
+}

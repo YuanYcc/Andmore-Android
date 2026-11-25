@@ -534,7 +534,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 // 网络回调提供的分片已经在主队列排队，合并后再保存。
                 yield()
                 if (token == sequence) {
-                    val failed = explicitlyIncomplete ?: input.takeIf { failures.isNotEmpty() }
+                    val failed = explicitlyIncomplete ?: input.takeIf {
+                        failures.isNotEmpty() || answer.isBlank() && allCards.isEmpty()
+                    }
                     val failure = failed?.let(::incompleteLine)
                     val textResult = answer.toString().ifBlank { failures.values.joinToString("\n") }
                     finishTurn(textResult, allCards.values.toList(), meter.summary(), failure)
@@ -654,7 +656,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     ).containsMatchIn(text)
 
     private companion object {
-        val privateTools = setOf("查询 Gmail 邮件", "请求微信分享", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
+        val privateTools = setOf("查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
             "分析已授权画面", "查询附近生活服务", "读取已关联游戏库", "读取商家详情")
     }
 }

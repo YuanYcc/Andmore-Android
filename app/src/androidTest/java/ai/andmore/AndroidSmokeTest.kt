@@ -46,10 +46,25 @@ class AndroidSmokeTest {
             text("地图与附近")
             text("记忆").click()
             text("本地记忆")
+            text("自动任务").click()
+            text("重要消息与自动任务")
+            text("授权读取通知")
+            text("授权无障碍")
             description("返回对话").click()
             description("对话历史").click()
             text("还没有保存的对话")
         }
+    }
+
+    @Test
+    fun notificationAutomationStartsDisabledAndAndroidServicesRequireBindingPermissions() {
+        assertFalse(LocalStore(context).automation().settings.enabled)
+        val pm = context.packageManager
+        val notifications = android.content.ComponentName(context, ai.andmore.automation.MessageNotifications::class.java)
+        val automation = android.content.ComponentName(context, ai.andmore.automation.ConversationAccessibility::class.java)
+        val flags = PackageManager.ComponentInfoFlags.of(0)
+        assertEquals("android.permission.BIND_NOTIFICATION_LISTENER_SERVICE", pm.getServiceInfo(notifications, flags).permission)
+        assertEquals("android.permission.BIND_ACCESSIBILITY_SERVICE", pm.getServiceInfo(automation, flags).permission)
     }
 
     @Test
