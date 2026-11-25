@@ -42,9 +42,10 @@ internal class OAuthLoopback(private val state: String, private val registeredId
     private fun target(socket: Socket): String? {
         val input = socket.getInputStream().buffered()
         var remaining = 24_576
+        val deadline = System.nanoTime() + 2_000_000_000L
         fun line(limit: Int): String? {
             val result = StringBuilder()
-            while (result.length < limit && remaining-- > 0) {
+            while (result.length < limit && remaining-- > 0 && System.nanoTime() < deadline) {
                 val byte = input.read()
                 if (byte == -1) return null
                 if (byte == '\n'.code) return result.toString().trimEnd('\r')

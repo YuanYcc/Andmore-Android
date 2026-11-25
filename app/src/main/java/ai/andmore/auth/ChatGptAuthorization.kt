@@ -71,7 +71,8 @@ class ChatGptAuthorization(private val http: Http) {
         val launchContext = currentCoroutineContext().minusKey(Job)
         val (callback, redirect) = withContext(Dispatchers.IO) {
             OAuthLoopback(attempt.state, saved?.clientId).use { listener ->
-                val url = Http.endpoint("$ISSUER/api/accounts/authorize",
+                val url = Http.endpoint(
+                    "$ISSUER/api/accounts/authorize",
                     "client_id" to (saved?.clientId ?: REGISTRATION),
                     "agent_name_hint" to "Andmore AI".takeIf { saved == null },
                     "ext_agent_host_id" to host,
@@ -79,7 +80,8 @@ class ChatGptAuthorization(private val http: Http) {
                     "response_type" to "code", "redirect_uri" to listener.redirect,
                     "scope" to "openid profile email offline_access $INVOKE_SCOPE $DIRECT_SCOPE",
                     "resource" to CHATGPT_API, "state" to attempt.state, "nonce" to attempt.nonce,
-                    "code_challenge_method" to "S256", "code_challenge" to attempt.challenge)
+                    "code_challenge_method" to "S256", "code_challenge" to attempt.challenge
+                )
                 withContext(launchContext) { launchBrowser(url.toString()) }
                 val result = withTimeoutOrNull(240_000) { listener.await() }
                     ?: throw ServiceError("登录已超时，请重新打开 ChatGPT 授权")
