@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity(), DeviceActions {
         super.onResume()
         vm.foreground(true)
         vm.refreshPermissions()
+        vm.recoverAutomation()
     }
 
     override fun onPause() {
@@ -85,6 +86,14 @@ class MainActivity : ComponentActivity(), DeviceActions {
                 throw ServiceError("需要系统浏览器才能继续 ChatGPT 登录")
             }
         }
+    }
+
+    fun openNotificationAccess() = openSystemSetting(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+    fun openConversationAccessibility() = openSystemSetting(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+
+    private fun openSystemSetting(action: String) {
+        try { startActivity(Intent(action)) }
+        catch (_: ActivityNotFoundException) { vm.notice("此设备没有对应的系统设置入口") }
     }
 
     fun openSettings() {
