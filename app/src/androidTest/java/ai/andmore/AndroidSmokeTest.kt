@@ -39,7 +39,7 @@ class AndroidSmokeTest {
             text("模型连接")
             text("插件").click()
             text("服务插件")
-            text("Web Search")
+            text("地图与附近")
             text("记忆").click()
             text("本地记忆")
             description("返回对话").click()
