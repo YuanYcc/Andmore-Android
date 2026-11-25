@@ -1,6 +1,7 @@
 package ai.andmore
 
 import ai.andmore.agent.*
+import ai.andmore.auth.*
 import ai.andmore.device.*
 import ai.andmore.store.*
 import ai.andmore.tools.*
@@ -41,10 +42,25 @@ data class UiState(
     val locationAllowed: Boolean = false,
     val notificationsAllowed: Boolean = false,
     val screenAnswer: String = "",
-    val screenError: String? = null
+    val screenError: String? = null,
+    val chatGptIdentities: List<ChatGptIdentity> = emptyList(),
+    val chatGptModels: List<ModelChoice> = emptyList(),
+    val chatGptModelOwner: String? = null,
+    val chatGptBusy: Boolean = false
 ) {
-    val profile get() = preferences.profiles.firstOrNull { it.id == preferences.active } ?: preferences.profiles.first()
-    val modelReady get() = "model.${profile.id}" in configured && profile.model.isNotBlank() && profile.base.isNotBlank()
+    val chatGptAccount get() = chatGptIdentities.firstOrNull { it.clientId == preferences.chatGptAccount }
+    val modelProfiles get() = preferences.profiles + Profile(CHATGPT_PROFILE, "ChatGPT 订阅", CHATGPT_NAME,
+        CHATGPT_API, chatGptAccount?.model.orEmpty())
+    val profile get() = modelProfiles.firstOrNull { it.id == preferences.active } ?: preferences.profiles.first()
+    val modelReady get() = profileReady(profile)
+    val chatGptModelName get() = chatGptModels.firstOrNull { it.id == chatGptAccount?.model }?.label
+        ?: chatGptAccount?.model.orEmpty()
+
+    fun profileReady(profile: Profile) = if (profile.id == CHATGPT_PROFILE) {
+        chatGptAccount?.planAllowed == true && profile.model.isNotBlank()
+    } else {
+        "model.${profile.id}" in configured && profile.model.isNotBlank() && profile.base.isNotBlank()
+    }
 }
 
 data class Plugin(val id: String, val title: String, val description: String, val keys: List<Pair<String, String>> = emptyList())
@@ -67,6 +83,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private val store by lazy { LocalStore(context) }
     private val http = Http()
     private val models = StreamingModels(http)
+    private val chatGptAccounts by lazy { ChatGptAccounts(store, ChatGptAuthorization(http)) }
+    private var chatGptJob: Job? = null
+    private var chatGptRefresh: Job? = null
     private val mutable = MutableStateFlow(UiState())
     val state = mutable.asStateFlow()
     val projection = ProjectionService.state
@@ -75,6 +94,8 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private val foreground = MutableStateFlow(true)
     private var turnJob: Job? = null
     private var screenJob: Job? = null
+    private var turnProvider: String? = null
+    private var screenProvider: String? = null
     private var sequence = 0
     private var imageSequence = 0
 
@@ -88,16 +109,23 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val prefs = store.preferences()
+                    chatGptAccounts.load()
                     val ids = plugins.flatMap { p -> p.keys.map { it.first } } + prefs.profiles.map { "model.${it.id}" }
                     Triple(prefs, ids.filter(store::configured).toSet(), store.conversations() to store.memories())
                 }
             }
             result.onSuccess { (prefs, keys, data) ->
                 mutable.update { it.copy(loaded = true, preferences = prefs, configured = keys,
-                    history = data.first, memories = data.second) }
+                    history = data.first, memories = data.second,
+                    chatGptIdentities = chatGptAccounts.identities.value) }
+                if (prefs.active == CHATGPT_PROFILE && state.value.chatGptAccount?.planAllowed == true)
+                    reloadChatGptModels()
             }.onFailure {
                 mutable.update { it.copy(loaded = true, error = "无法读取本地加密存储，可能需要清除应用数据") }
             }
+        }
+        viewModelScope.launch {
+            chatGptAccounts.identities.collect { entries -> mutable.update { it.copy(chatGptIdentities = entries) } }
         }
         viewModelScope.launch {
             ProjectionService.state.collect { screen ->
@@ -211,7 +239,131 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun model(profile: Profile): ModelConfig {
+    fun signInChatGpt(clientId: String? = null, openBrowser: (String) -> Unit) {
+        if (chatGptJob?.isActive == true) return
+        chatGptRefresh?.cancel()
+        chatGptJob = viewModelScope.launch {
+            mutable.update { it.copy(chatGptBusy = true) }
+            try {
+                val id = chatGptAccounts.signIn(clientId) { url -> openBrowser(url) }
+                activateChatGpt(id)
+                if (chatGptAccounts.identities.value.firstOrNull { it.clientId == id }?.planAllowed == true) {
+                    notice("ChatGPT 已登录，正在读取可用模型")
+                    loadChatGptModels(id)
+                } else notice("ChatGPT 已登录。当前账号尚未授予套餐调用权限")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice(serviceMessage(e))
+            } finally {
+                mutable.update { it.copy(chatGptBusy = false) }
+            }
+        }
+    }
+
+    fun cancelChatGptSignIn() {
+        chatGptJob?.cancel()
+    }
+
+    fun selectChatGptAccount(id: String) {
+        if (state.value.chatGptBusy || state.value.chatGptIdentities.none { it.clientId == id }) return
+        chatGptRefresh?.cancel()
+        activateChatGpt(id)
+        if (state.value.chatGptAccount?.planAllowed == true) reloadChatGptModels()
+    }
+
+    private fun activateChatGpt(id: String) {
+        val old = state.value
+        if (old.profile.id == CHATGPT_PROFILE && old.chatGptAccount?.clientId != id) stopChatGptRequests()
+        mutable.update { it.copy(chatGptModels = emptyList(), chatGptModelOwner = null,
+            chatGptIdentities = chatGptAccounts.identities.value) }
+        updatePreferences { it.copy(active = CHATGPT_PROFILE, chatGptAccount = id) }
+    }
+
+    fun signOutChatGpt(id: String) {
+        if (chatGptJob?.isActive == true) return
+        chatGptRefresh?.cancel()
+        if (state.value.chatGptAccount?.clientId == id) stopChatGptRequests()
+        chatGptJob = viewModelScope.launch {
+            mutable.update { it.copy(chatGptBusy = true) }
+            try {
+                val revoked = chatGptAccounts.signOut(id)
+                if (state.value.chatGptAccount?.clientId == id)
+                    mutable.update { it.copy(chatGptModels = emptyList(), chatGptModelOwner = null) }
+                notice(if (revoked) "已退出 ChatGPT" else "已退出本机。可在 ChatGPT 设置中撤销远端授权")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice(serviceMessage(e))
+            } finally {
+                mutable.update { it.copy(chatGptBusy = false) }
+            }
+        }
+    }
+
+    private fun stopChatGptRequests() {
+        if (turnProvider == CHATGPT_NAME) cancelTurn()
+        if (screenProvider == CHATGPT_NAME) {
+            screenJob?.cancel()
+            context.stopService(android.content.Intent(context, ProjectionService::class.java))
+        }
+    }
+
+    fun reloadChatGptModels() {
+        val entry = state.value.chatGptAccount ?: return
+        if (!entry.planAllowed || chatGptRefresh?.isActive == true || state.value.chatGptBusy) return
+        chatGptRefresh = viewModelScope.launch {
+            mutable.update { it.copy(chatGptBusy = true) }
+            try { loadChatGptModels(entry.clientId) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notice(serviceMessage(e)) }
+            finally { mutable.update { it.copy(chatGptBusy = false) } }
+        }
+    }
+
+    private suspend fun loadChatGptModels(id: String) {
+        val catalog = chatGptAccounts.catalog(id)
+        if (state.value.preferences.chatGptAccount != id) return
+        val saved = chatGptAccounts.identities.value.firstOrNull { it.clientId == id }?.model
+        val selected = catalog.firstOrNull { it.id == saved } ?: catalog.firstOrNull()
+        chatGptAccounts.selectModel(id, selected?.id.orEmpty())
+        mutable.update { it.copy(chatGptModels = catalog, chatGptModelOwner = id) }
+        if (catalog.isEmpty()) notice("当前 ChatGPT 账号没有可选模型")
+    }
+
+    fun selectChatGptModel(choice: String) {
+        val id = state.value.chatGptAccount?.clientId ?: return
+        if (state.value.chatGptModelOwner != id || state.value.chatGptModels.none { it.id == choice }) return
+        viewModelScope.launch {
+            serviceAttempt { chatGptAccounts.selectModel(id, choice) }
+                .onFailure { notice(serviceMessage(it)) }
+        }
+    }
+
+    suspend fun loadApiModels(profile: Profile, base: String, typedKey: String): List<ModelChoice> {
+        val address = base.trim()
+        val key = typedKey.trim().ifBlank {
+            if (profile.base.trimEnd('/') != address.trimEnd('/'))
+                throw ServiceError("查询新的 API 地址时，请输入该地址对应的 API Key")
+            secretSnapshot(listOf("model.${profile.id}"))["model.${profile.id}"].orEmpty()
+        }
+        if (key.isBlank()) throw ServiceError("先输入或保存 API Key，或直接填写模型名称")
+        return apiModels(http, profile.provider, address, key).ifEmpty {
+            throw ServiceError("这个服务没有返回模型列表，可以手动填写模型名称")
+        }
+    }
+
+    private fun missingModel(state: UiState): String = if (state.profile.id == CHATGPT_PROFILE) {
+        "请先登录 ChatGPT、授权套餐并选择模型"
+    } else "请先配置一个支持流式工具调用的模型"
+
+    private suspend fun model(state: UiState): ModelConfig {
+        val profile = state.profile
+        if (profile.id == CHATGPT_PROFILE) {
+            val id = state.chatGptAccount?.takeIf { it.planAllowed }?.clientId
+                ?: throw ServiceError("当前 ChatGPT 账号尚未授权套餐调用")
+            return ModelConfig(CHATGPT_NAME, CHATGPT_API, "", profile.model) { chatGptAccounts.accessToken(id) }
+        }
         val key = secretSnapshot(listOf("model.${profile.id}"))["model.${profile.id}"].orEmpty()
         return ModelConfig(profile.provider, profile.base, key, profile.model)
     }
@@ -229,7 +381,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         val previous = state.value
         if (!previous.loaded || previous.busy || text.isBlank() && previous.attachment == null) return
         if (!previous.modelReady) {
-            notice("请先配置一个支持流式工具调用的模型")
+            notice(missingModel(previous))
             return
         }
         ++imageSequence
@@ -244,10 +396,11 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         val token = ++sequence
         val answer = StringBuilder()
         val allCards = linkedMapOf<String, ResultCard>()
+        turnProvider = previous.profile.provider
         turnJob = viewModelScope.launch {
             try {
                 val prefs = previous.preferences
-                val config = model(previous.profile)
+                val config = model(previous)
                 val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
                 val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http)
                 val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
@@ -314,11 +467,13 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
 
     fun analyzeScreen(activity: MainActivity, continuous: Boolean, question: String) {
         if (screenJob?.isActive == true) return
-        if (!state.value.modelReady) { notice("请先配置支持图片输入的模型"); return }
+        val selected = state.value
+        if (!selected.modelReady) { notice(missingModel(selected)); return }
         mutable.update { it.copy(screenAnswer = "", screenError = null) }
+        screenProvider = selected.profile.provider
         screenJob = viewModelScope.launch {
             try {
-                val config = model(state.value.profile)
+                val config = model(selected)
                 val prompt = question.trim().ifBlank { "描述当前画面中的文字、页面内容与可见信息" }
                 if (continuous) {
                     activity.startContinuous()
