@@ -1,5 +1,7 @@
 package ai.andmore.agent
 
+import ai.andmore.auth.CHATGPT_NAME
+
 import kotlinx.serialization.json.*
 
 interface ModelSession {
@@ -14,8 +16,11 @@ interface Models {
 class StreamingModels(private val http: Http) : Models {
     override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>): ModelSession {
         if (!config.ready) throw ServiceError("当前模型未配置，请在设置中填写 API Key、Base URL 和模型名")
-        return if (config.provider == "Gemini") Gemini(http, config, system, messages, tools)
-        else OpenAi(http, config, system, messages, tools)
+        return when (config.provider) {
+            CHATGPT_NAME -> ChatGptResponses(http, config, system, messages, tools)
+            "Gemini" -> Gemini(http, config, system, messages, tools)
+            else -> OpenAi(http, config, system, messages, tools)
+        }
     }
 }
 
