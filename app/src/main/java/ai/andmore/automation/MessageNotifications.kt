@@ -45,9 +45,20 @@ class MessageNotifications : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val item = parse(sbn) ?: return
+        val pkg = sbn.packageName
+        if (pkg == packageName || AutomationRuntime.cachedSettings()?.acceptsApp(pkg) == false || !messageCandidate(sbn)) return
         tasks.launch {
-            serviceAttemptLocal { AutomationRuntime.post(applicationContext, item) }
+            serviceAttemptLocal {
+                val config = AutomationRuntime.cachedSettings() ?: AutomationRuntime.read(applicationContext).settings
+                if (!config.acceptsApp(pkg)) return@serviceAttemptLocal
+                val item = parse(sbn, null)?.takeIf { config.accepts(pkg, it.sender) } ?: return@serviceAttemptLocal
+                val label = runCatching {
+                    val pm = packageManager
+                    val app = pm.getApplicationInfo(pkg, android.content.pm.PackageManager.ApplicationInfoFlags.of(0))
+                    pm.getApplicationLabel(app).toString().trim().take(100).ifBlank { null }
+                }.getOrNull() ?: platformNames[pkg]
+                AutomationRuntime.post(applicationContext, item.copy(sourceTitle = label))
+            }
         }
     }
 
@@ -68,9 +79,11 @@ class MessageNotifications : NotificationListenerService() {
         internal fun accessGranted(context: Context): Boolean = context.getSystemService(NotificationManager::class.java)
             .isNotificationListenerAccessGranted(ComponentName(context, MessageNotifications::class.java))
 
-        private fun parse(sbn: StatusBarNotification): IncomingMessage? {
-            if (sbn.packageName !in platformNames || sbn.isOngoing || sbn.notification.flags and
-                Notification.FLAG_GROUP_SUMMARY != 0) return null
+        private fun messageCandidate(sbn: StatusBarNotification) = !sbn.isOngoing &&
+            sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+
+        private fun parse(sbn: StatusBarNotification, sourceTitle: String?): IncomingMessage? {
+            if (!messageCandidate(sbn)) return null
             val n = sbn.notification
             val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
             val latest = style?.messages?.lastOrNull()
@@ -84,14 +97,14 @@ class MessageNotifications : NotificationListenerService() {
                 (latest?.timestamp ?: sbn.postTime).toString()).joinToString("\u0000").toByteArray(StandardCharsets.UTF_8))
             val id = hash.take(18).joinToString("") { "%02x".format(it) }
             return IncomingMessage(id, sbn.key, sbn.packageName, sender.trim().take(180), body.take(3500),
-                sbn.postTime, group = style?.isGroupConversation == true)
+                sbn.postTime, group = style?.isGroupConversation == true, sourceTitle = sourceTitle)
         }
 
         private fun matching(item: IncomingMessage): StatusBarNotification? {
             val service = listener ?: return null
             val sbn = runCatching { service.getActiveNotifications(arrayOf(item.notificationKey)).firstOrNull() }.getOrNull()
                 ?: return null
-            val current = parse(sbn) ?: return null
+            val current = parse(sbn, item.sourceTitle) ?: return null
             return sbn.takeIf { current.id == item.id && current.sender == item.sender && current.pkg == item.pkg && !current.group }
         }
 

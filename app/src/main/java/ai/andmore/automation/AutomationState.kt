@@ -22,13 +22,18 @@ data class AutomationSettings(
     val accountId: String? = null,
     val luna: String = "gpt-6-luna",
     val sol: String = "gpt-6.2-sol",
-    val astra: String = "gpt-6.2-astra"
+    val astra: String = "gpt-6.2-astra",
+    // 缺少包名时继承默认名单，显式空名单表示此 App 的所有发件人。
+    val appContacts: Map<String, List<String>> = emptyMap()
 ) {
-    fun namedContacts(): Set<String> = contacts.lines().map(String::trim).filter(String::isNotBlank).toSet()
+    fun namedContacts(pkg: String): Set<String> =
+        appContacts[pkg]?.toSet() ?: contactNames(contacts).toSet()
+    fun canReplyToNamedContacts() = apps.any { namedContacts(it).isNotEmpty() }
+    fun acceptsApp(pkg: String) = enabled && pkg in apps
     fun accepts(pkg: String, sender: String) =
-        enabled && pkg in apps && namedContacts().let { it.isEmpty() || sender in it }
+        acceptsApp(pkg) && namedContacts(pkg).let { it.isEmpty() || sender in it }
     fun replyAllowed(item: IncomingMessage) = accepts(item.pkg, item.sender) &&
-        sendReplies && !item.group && item.sender in namedContacts()
+        sendReplies && !item.group && item.sender in namedContacts(item.pkg)
 
     fun model(tier: Tier): String = when (tier) {
         Tier.LUNA -> luna
@@ -38,7 +43,7 @@ data class AutomationSettings(
 
     fun textForModel(item: IncomingMessage): String {
         val lines = buildList {
-            add("来源应用：${platformNames[item.pkg] ?: item.pkg}")
+            add("来源应用：${item.appName}")
             if (includeSender && item.sender.isNotBlank()) add("发件人：${item.sender}")
             if (includeBody && item.body.isNotBlank()) add("消息：${item.body}")
         }.joinToString("\n")
@@ -50,6 +55,12 @@ data class AutomationSettings(
             current.replace(term, "[已隐藏]", ignoreCase = true)
         }
 }
+
+internal fun contactNames(text: String) = text.lines().map(String::trim)
+    .filter(String::isNotBlank).map { it.take(180) }.distinct().take(50)
+
+internal fun validNotificationPackage(pkg: String) =
+    pkg.length in 1..200 && pkg.matches(Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*"))
 
 internal val platformNames = linkedMapOf(
     "com.tencent.mm" to "微信",
@@ -78,9 +89,11 @@ data class IncomingMessage(
     val phase: MessagePhase = MessagePhase.INBOX,
     val tier: Tier = Tier.LUNA,
     val due: Long = 0,
-    val classifierUsage: UsageSummary? = null
+    val classifierUsage: UsageSummary? = null,
+    val sourceTitle: String? = null
 ) {
-    val title get() = (platformNames[pkg] ?: pkg) + "重要消息"
+    val appName get() = sourceTitle ?: platformNames[pkg] ?: pkg
+    val title get() = appName + "重要消息"
 }
 
 @Serializable
