@@ -96,7 +96,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                 } else {
                     Column(Modifier.widthIn(max = 850.dp).fillMaxSize().align(Alignment.TopCenter)) {
                         ChatTop(state, { sheet = "history" }, { vm.newChat(); draft = "" },
-                            { sheet = "models" }, { settings = "models" })
+                            { sheet = "models" }, { settings = "models" }, { settings = "control" })
                         if (projection.active || state.screenAnswer.isNotBlank() || state.screenError != null)
                             ScreenStatus(state, projection, { sheet = "screen" }, { vm.stopScreen(activity) })
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -189,7 +189,8 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
 }
 
 @Composable
-private fun ChatTop(state: UiState, history: () -> Unit, new: () -> Unit, models: () -> Unit, settings: () -> Unit) {
+private fun ChatTop(state: UiState, history: () -> Unit, new: () -> Unit, models: () -> Unit, settings: () -> Unit,
+                    control: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(66.dp).padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = history) { Icon(Icons.Outlined.Menu, "对话历史") }
         Row(Modifier.weight(1f).clip(medium).clickable(onClick = models).padding(horizontal = 6.dp, vertical = 6.dp),
@@ -204,6 +205,7 @@ private fun ChatTop(state: UiState, history: () -> Unit, new: () -> Unit, models
             Icon(Icons.Outlined.ExpandMore, "切换模型", Modifier.size(18.dp).padding(start = 2.dp))
         }
         IconButton(onClick = new) { Icon(Icons.Outlined.EditNote, "新建对话") }
+        IconButton(onClick = control) { Icon(Icons.Outlined.TouchApp, "手机控制") }
         IconButton(onClick = settings) { Icon(Icons.Outlined.Settings, "设置") }
     }
 }

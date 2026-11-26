@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-private val sections = linkedMapOf("models" to "模型", "plugins" to "插件", "memory" to "记忆", "permissions" to "权限", "automation" to "自动任务")
+private val sections = linkedMapOf("models" to "模型", "control" to "手机控制", "plugins" to "插件", "memory" to "记忆", "permissions" to "权限", "automation" to "自动任务")
 private val rounded = RoundedCornerShape(20.dp)
 
 @Composable
@@ -56,6 +56,7 @@ fun SettingsScreen(section: String, state: UiState, vm: AndmoreViewModel, activi
                 verticalArrangement = Arrangement.spacedBy(13.dp)) {
                 when (section) {
                     "models" -> ModelSettings(state, vm, activity)
+                    "control" -> PhoneControlSettings(state, vm, activity)
                     "plugins" -> PluginSettings(state, vm, activity)
                     "memory" -> MemorySettings(state, vm)
                     "permissions" -> PermissionSettings(state, activity)
