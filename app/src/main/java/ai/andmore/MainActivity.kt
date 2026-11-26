@@ -114,6 +114,13 @@ class MainActivity : ComponentActivity(), DeviceActions {
         }
     }
 
+    internal fun returnFromPhoneControl() {
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        val launcher = ai.andmore.automation.ConversationAccessibility.attached ?: this
+        launcher.startActivity(Intent(this, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
+
     private fun openSystemSetting(action: String) {
         try { startActivity(Intent(action)) }
         catch (_: ActivityNotFoundException) { vm.notice("此设备没有对应的系统设置入口") }

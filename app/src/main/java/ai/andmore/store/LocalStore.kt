@@ -4,6 +4,8 @@ import ai.andmore.agent.*
 import ai.andmore.auth.ChatGptAccount
 import ai.andmore.automation.AutomationState
 import ai.andmore.control.ControlIssue
+import ai.andmore.control.PhoneExperience
+import ai.andmore.control.retainPhoneExperience
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -162,6 +164,14 @@ class LocalStore(context: Context) {
 
     fun recordControlIssue(issue: ControlIssue) = synchronized(diagnosticsLock) {
         write("control.issues", json.encodeToString((listOf(issue) + controlIssues()).take(20)), durable = true)
+    }
+
+    internal fun phoneExperiences(now: Long = System.currentTimeMillis()): List<PhoneExperience> =
+        retainPhoneExperience(read("control.experience")?.let { json.decodeFromString<List<PhoneExperience>>(it) }.orEmpty(), now)
+
+    internal fun savePhoneExperience(experience: PhoneExperience) = synchronized(diagnosticsLock) {
+        write("control.experience", json.encodeToString(retainPhoneExperience(
+            listOf(experience) + phoneExperiences(), System.currentTimeMillis())), durable = true)
     }
 
     fun secret(name: String) = loginAccess { it["key.$name"] }.orEmpty()
