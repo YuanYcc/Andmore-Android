@@ -25,6 +25,8 @@ internal val phoneActionInstructions = """
     不要为了添加几个应用擅自改变影响其他应用的全局路由模式、清空名单、改服务器或断开重连。
     如绕过功能确实开启、模式确实为绕过，逐个查看并勾选微信（com.tencent.mm）、哔哩哔哩（tv.danmaku.bili）、
     高德地图（com.autonavi.minimap）中用户实际要求的项；已勾选时保留。名称与包名应核对，分身或同名项不确定时询问。
+    Hiddify 的 Auto / 自动项可能是半选的自动分流，也可能已被手动排除。看到 Auto 先核对状态描述，不能只根据布尔值
+    或标签判断。确认自动规则已让该 App 绕过时保留，无法辨认时停止对该项操作，明确报告需要核对的项。
     若功能尚未开启、用户已明确要求配置绕过，且界面没有显示现有的冲突策略，可开启按应用路由并核对模式与已有名单。
     若模式冲突或当前版本没有此设置，说明真实状态与所需授权，不猜测其他页面。已保存的名单和 VPN 是否
     正在生效是两件事。只有实际复查过结果时，最后单独调用 finish_phone_task 提交观察到的结果。
@@ -41,9 +43,8 @@ internal suspend fun runPhoneAgent(
     var problem: String? = null
     var errorId: String? = null
     var declaredFailure: String? = null
-    val answer = StringBuffer()
     Agent(tools, models, instructions = phoneActionInstructions, turnLimit = 36).reply(
-        config, listOf(Message("user", goal)), emptyList(), { answer.append(it) }, { _, label, result ->
+        config, listOf(Message("user", goal)), emptyList(), {}, { _, label, result ->
             progress(label, result)
             if (result != null) {
                 // 完成证据只能来自最后一次工具观察。之后继续操作必须重新提交证据。
@@ -59,8 +60,7 @@ internal suspend fun runPhoneAgent(
             it.data.bool("incomplete") == true) }
     )
     return if (evidence != null && declaredFailure == null) PhoneAgentOutcome(evidence, null, null)
-    else PhoneAgentOutcome(null, declaredFailure ?: problem ?: answer.toString().trim().takeIf(String::isNotBlank)
-        ?: "未确认目标应用已完成任务", errorId)
+    else PhoneAgentOutcome(null, declaredFailure ?: problem ?: "未取得目标应用中可核对的任务结果", errorId)
 }
 
 internal fun <T> selectPhoneApp(app: String, targets: List<T>, packageOf: (T) -> String, nameOf: (T) -> String): T {
