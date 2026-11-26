@@ -122,6 +122,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private var phoneJob: Job? = null
     private var turnProvider: String? = null
     private var screenProvider: String? = null
+    private var phoneProvider: String? = null
     private var sequence = 0
     private var imageSequence = 0
 
@@ -278,6 +279,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         val selected = state.value
         val id = java.util.UUID.randomUUID().toString()
         val task = goal.trim().take(1000)
+        phoneProvider = selected.profile.provider
         phone.value = PhoneControlStatus(active = true, step = "正在准备 ${target.title}")
         phoneJob = viewModelScope.launch {
             val meter = UsageMeter()
@@ -344,6 +346,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(NonCancellable + Dispatchers.IO) { runCatching { AutomationRuntime.approvals(context) } }
                 }
                 phone.update { it.copy(active = false) }
+                phoneProvider = null
             }
         }
     }
@@ -484,6 +487,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun stopChatGptRequests() {
         if (turnProvider == CHATGPT_NAME) cancelTurn()
+        if (phoneProvider == CHATGPT_NAME) stopPhoneControl()
         if (screenProvider == CHATGPT_NAME) {
             screenJob?.cancel()
             context.stopService(android.content.Intent(context, ProjectionService::class.java))
@@ -511,7 +515,8 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         if (state.value.preferences.chatGptAccount != id) return
         val saved = chatGptAccounts.identities.value.firstOrNull { it.clientId == id }?.model
         val selected = catalog.firstOrNull { it.id == saved } ?: catalog.firstOrNull()
-        chatGptAccounts.selectModel(id, selected?.id.orEmpty())
+        // 短暂返回空目录时保留设备文件里的已有模型，避免将可用的配置清空。
+        if (selected != null) chatGptAccounts.selectModel(id, selected.id)
         mutable.update { it.copy(chatGptModels = catalog, chatGptModelOwner = id) }
         if (catalog.isEmpty()) notice("当前 ChatGPT 账号没有可选模型")
     }

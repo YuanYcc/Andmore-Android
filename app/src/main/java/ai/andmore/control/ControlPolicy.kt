@@ -9,7 +9,8 @@ import java.util.UUID
 data class ControlIssue(val id: String, val stage: String, val reason: String, val timestamp: Long) {
     companion object {
         internal fun create(stage: String, reason: String) = ControlIssue(
-            "AM-" + UUID.randomUUID().toString().replace("-", "").take(12).uppercase(Locale.ROOT),
+            "AM-${stage.uppercase(Locale.ROOT).replace('_', '-')}-" +
+                UUID.randomUUID().toString().replace("-", "").take(8).uppercase(Locale.ROOT),
             stage, reason, System.currentTimeMillis()
         )
     }

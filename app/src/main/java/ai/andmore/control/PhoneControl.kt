@@ -102,7 +102,7 @@ internal class PhoneControl(
         return result(obj("app" to target.title, "nodes" to arr(refs.mapIndexed { i, ref ->
             obj("id" to i + 1, "label" to ref.label, "editable" to ref.node.isEditable,
                 "scrollable" to ref.node.isScrollable,
-                "clickable" to (ref.node.isClickable || ref.node.parent?.isClickable == true))
+                "clickable" to (clickableParent(ref.node) != null))
         })))
     }
 
@@ -125,11 +125,13 @@ internal class PhoneControl(
         return node
     }
 
+    private fun clickableParent(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }.take(4).firstOrNull {
+        it.windowId == node.windowId && it.packageName?.toString() == target.pkg &&
+            it.isEnabled && it.isVisibleToUser && it.isClickable && !sensitive(it)
+    }
+
     private fun click(node: AccessibilityNodeInfo) {
-        val clickable = if (node.isClickable) node else node.parent?.takeIf {
-            it.windowId == node.windowId && it.packageName?.toString() == target.pkg &&
-                it.isEnabled && it.isVisibleToUser && it.isClickable && !sensitive(it)
-        } ?: throw ControlFailure("click", "所选控件不支持点击")
+        val clickable = clickableParent(node) ?: throw ControlFailure("click", "所选控件不支持点击")
         val labels = listOf(label(node), label(clickable)).distinct()
         if (labels.all(String::isBlank)) throw ControlFailure("click", "控件没有可核对的标签")
         labels.forEach { ControlPolicy.checkAction(it, allowSend) }

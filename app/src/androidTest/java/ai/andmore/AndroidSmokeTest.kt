@@ -15,6 +15,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.*
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,6 +40,10 @@ class AndroidSmokeTest {
             text("使用 API Key").click()
             text("模型连接")
             text("查询可用模型")
+            text("手机控制").click()
+            text("选择目标 App")
+            text("开始手机控制")
+            text("模型").click()
             text("ChatGPT 订阅").click()
             text("Continue with ChatGPT")
             text("插件").click()
@@ -74,9 +79,10 @@ class AndroidSmokeTest {
         try {
             store.setSecret("instrumentation", fixture)
             assertEquals(fixture, store.secret("instrumentation"))
-            val raw = context.getSharedPreferences("andmore_private", Context.MODE_PRIVATE).getString("key.instrumentation", null)
-            assertNotNull(raw)
-            assertFalse(raw!!.contains(fixture))
+            val vault = File(context.noBackupFilesDir, "machine-login.aes")
+            assertTrue(vault.isFile)
+            assertFalse(vault.readBytes().toString(Charsets.UTF_8).contains(fixture))
+            assertEquals(fixture, LocalStore(context).secret("instrumentation"))
             assertTrue(AppLinks.validHttps("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
             assertEquals("youtube", AppLinks.preferred("https://www.youtube.com/watch?v=dQw4w9WgXcQ")?.name)
             assertNull(AppLinks.preferred("https://youtube.com.example.org/"))
