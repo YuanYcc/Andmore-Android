@@ -54,7 +54,7 @@ internal class PhoneControl(
 ) {
     private data class Window(val service: ConversationAccessibility, val root: AccessibilityNodeInfo,
                               val display: Int)
-    private data class Ref(val node: AccessibilityNodeInfo, val label: String, val view: String?)
+    private data class Ref(val node: AccessibilityNodeInfo, val label: String, val view: String?, val checked: Boolean?)
     private data class Snapshot(val window: Int, val epoch: Long, val time: Long, val nodes: List<Ref>)
     private var latest: Snapshot? = null
     var inspected: Boolean = false
@@ -100,12 +100,13 @@ internal class PhoneControl(
         val visible = window.root.visibleNodes()
         val refs = visible.asSequence().filter {
             it.isEnabled && !sensitive(it) && (label(it).isNotBlank() || it.isEditable || it.isScrollable)
-        }.take(75).map { Ref(it, label(it), it.viewIdResourceName) }.toList()
+        }.take(75).map { Ref(it, label(it), it.viewIdResourceName, checked(it)) }.toList()
         latest = Snapshot(window.root.windowId, window.service.windowEpoch, SystemClock.elapsedRealtime(), refs)
         inspected = true
         return result(obj("app" to target.title, "nodes" to arr(refs.mapIndexed { i, ref ->
             obj("id" to i + 1, "label" to ref.label, "editable" to ref.node.isEditable,
                 "scrollable" to ref.node.isScrollable,
+                "checked" to ref.checked, "selected" to ref.node.isSelected.takeIf { it },
                 "clickable" to (clickableParent(ref.node) != null))
         })))
     }
@@ -132,6 +133,11 @@ internal class PhoneControl(
     private fun clickableParent(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }.take(4).firstOrNull {
         it.windowId == node.windowId && it.packageName?.toString() == target.pkg &&
             it.isEnabled && it.isVisibleToUser && it.isClickable && !sensitive(it)
+    }
+
+    private fun checked(node: AccessibilityNodeInfo): Boolean? = when {
+        node.isCheckable -> node.isChecked
+        else -> clickableParent(node)?.takeIf { it.isCheckable }?.isChecked
     }
 
     private fun click(node: AccessibilityNodeInfo) {
@@ -230,6 +236,19 @@ internal class PhoneControl(
                     result(obj("action" to "click", "next" to "重新检查页面核对结果"))
                 }
             },
+            mobileTool("set_phone_toggle", "设置应用开关", "把支持读取状态的开关或复选框设置为所需状态。若已是该状态则保留。随后复查。",
+                schema(obj("id" to id, "checked" to obj("type" to "boolean")), "id", "checked")) { args ->
+                withContext(Dispatchers.Main.immediate) {
+                    val (_, snapshot) = current()
+                    val node = reference(args.int("id") ?: 0, snapshot)
+                    val wanted = args.bool("checked") ?: throw ControlFailure("toggle", "需要明确设置开或关")
+                    val before = checked(node) ?: throw ControlFailure("toggle", "系统未提供此控件的开关状态")
+                    latest = null
+                    if (before != wanted) click(node)
+                    delay(350)
+                    result(obj("action" to "toggle", "changed" to (before != wanted), "next" to "检查最新页面，核实开关状态"))
+                }
+            },
             mobileTool("type_phone_text", "填写普通输入框", "向最近一次检查确认的普通输入框填写文字。",
                 schema(obj("id" to id, "text" to obj("type" to "string")), "id", "text")) { args ->
                 withContext(Dispatchers.Main.immediate) {
@@ -266,8 +285,19 @@ internal class PhoneControl(
                 schema(obj("question" to obj("type" to "string")), "question"), 85_000) { args ->
                 vision(args.str("question"))
             },
-            mobileTool("report_task_incomplete", "标记任务未完成", "所要求的手机操作或核验未完成时调用。") {
-                result(obj("incomplete" to true))
+            mobileTool("finish_phone_task", "提交已核对的手机结果", "重新检查已完成的页面后单独调用，写明实际观察到的结果。",
+                schema(obj("evidence" to obj("type" to "string")), "evidence")) { args ->
+                withContext(Dispatchers.Main.immediate) {
+                    current()
+                    val evidence = args.str("evidence").trim().take(500).ifBlank {
+                        throw ControlFailure("verify", "请提交页面中核对过的结果")
+                    }
+                    result(obj("phone_evidence" to evidence))
+                }
+            },
+            mobileTool("report_task_incomplete", "标记任务未完成", "所要求的手机操作或核验未完成时调用，写明具体原因。",
+                schema(obj("reason" to obj("type" to "string")), "reason")) {
+                result(obj("incomplete" to true, "reason" to it.str("reason").take(400)))
             }
         )
     }

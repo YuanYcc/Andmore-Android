@@ -1,6 +1,8 @@
 package ai.andmore.tools
 
 import ai.andmore.agent.*
+import ai.andmore.control.phoneAppTool
+import ai.andmore.control.phoneAppToolLabel
 import ai.andmore.device.*
 import ai.andmore.store.Preferences
 import java.time.ZonedDateTime
@@ -217,6 +219,14 @@ class Toolset(
             Tool("open_vpn_settings", "请求打开 VPN 设置", "仅用户明确要求管理 VPN 时调用。系统打开 VPN 设置，连接由用户及其 VPN 应用管理。",
                 schema(), open, "Android 系统设置", 55_000, serial = true) {
                 ToolResult("Android 系统设置", obj("result" to device.openVpnSettings()), live = false)
+            },
+            Tool(phoneAppTool, phoneAppToolLabel,
+                "在用户明确要求实际操作某个已安装 App 时调用。弹出任务确认，再使用真实 Android 无障碍读取、点击、填写、查找和改设置。包括 Hiddify 的按应用 VPN 分流。",
+                schema("app" to prop("用户指定的已安装 App 名称或包名"),
+                    "task" to prop("用户要求实际执行与核对的步骤或目标，保留准确的 App 名单"),
+                    required = listOf("app", "task")),
+                setOf(Capability.ACCESSIBILITY), "Android 无障碍", 330_000, serial = true) {
+                device.controlPhoneApp(it.str("app"), it.str("task"), model)
             },
             Tool("open_application", "请求打开应用", "仅用户明确要求打开时调用。展示确认后用 Intent 启动，失败回退 HTTPS。",
                 schema("app" to prop("应用", "string", *AppLinks.destinations.map { it.name }.toTypedArray()), required = listOf("app")),

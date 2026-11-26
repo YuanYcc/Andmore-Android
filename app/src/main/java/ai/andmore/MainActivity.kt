@@ -224,6 +224,9 @@ class MainActivity : ComponentActivity(), DeviceActions {
         }
     }
 
+    override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig): ToolResult =
+        vm.runChatPhoneControl(this, app, task, model)
+
     override suspend fun readUserDocument(): UserDocument {
         val picked = withContext(Dispatchers.Main.immediate) {
             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))

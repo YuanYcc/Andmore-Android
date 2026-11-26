@@ -1,0 +1,129 @@
+package ai.andmore
+
+import ai.andmore.agent.*
+import ai.andmore.control.*
+import ai.andmore.device.*
+import ai.andmore.store.Conversation
+import ai.andmore.store.Preferences
+import ai.andmore.store.Turn
+import ai.andmore.tools.ServiceConfig
+import ai.andmore.tools.Toolset
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+
+class ChatPhoneTest {
+    private val config = ModelConfig("兼容", "https://example.invalid", "fixture-only", "test-model")
+    private val goal = "在 Hiddify 把微信、哔哩哔哩和高德地图加到绕过 VPN 列表"
+
+    @Test
+    fun chatProvidesRealHiddifyControlToTheSelectedModel() = runTest {
+        var called = false
+        var result: ToolResult? = null
+        val device = object : DeviceActions {
+            override suspend fun location(): Position = error("不应访问定位")
+            override suspend fun screenshot(): Picture = error("不应要求截图")
+            override suspend fun open(url: String, destination: Destination?, launcher: Boolean): String = error("不应打开网页")
+            override suspend fun openVpnSettings(): String = error("不应打开系统 VPN 设置")
+            override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig): ToolResult {
+                assertEquals("Hiddify", app)
+                assertEquals(goal, task)
+                assertSame(config, model)
+                called = true
+                return ToolResult("fixture", obj("verified_result" to "三项已核对"))
+            }
+        }
+        val models = object : Models {
+            override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>): ModelSession {
+                assertTrue(system.contains(phoneAppTool))
+                assertTrue(system.contains("Hiddify"))
+                assertTrue(tools.single { it.name == phoneAppTool }.serial)
+                assertEquals(goal, messages.single().text)
+                return object : ModelSession {
+                    override suspend fun next(onText: (String) -> Unit): List<FunctionCall> =
+                        if (!called) listOf(FunctionCall("control", phoneAppTool, obj("app" to "Hiddify", "task" to goal)))
+                        else emptyList()
+                    override fun returnResults(results: List<Pair<FunctionCall, ToolResult>>) { result = results.single().second }
+                }
+            }
+        }
+        val tools = Toolset(device, ServiceConfig(Preferences(), emptyMap()), config, models, Http()).tools()
+        Agent(tools, models).reply(config, listOf(Message("user", goal)), emptyList(), {}, { _, _, _ -> })
+        assertTrue(called)
+        assertEquals("三项已核对", result?.data?.str("verified_result"))
+    }
+
+    @Test
+    fun confirmedResultStopsWithoutAnotherModelTurn() = runTest {
+        var turns = 0
+        val models = object : Models {
+            override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>) =
+                object : ModelSession {
+                    override suspend fun next(onText: (String) -> Unit): List<FunctionCall> {
+                        assertTrue(system.contains("Proxy only"))
+                        return when (++turns) {
+                            1 -> listOf(FunctionCall("1", "inspect_phone", obj()))
+                            2 -> listOf(FunctionCall("2", "finish_phone_task", obj("evidence" to "三项已核对")))
+                            else -> error("已有核对证据时避免新的模型调用")
+                        }
+                    }
+                    override fun returnResults(results: List<Pair<FunctionCall, ToolResult>>) = Unit
+                }
+        }
+        val tools = listOf(
+            Tool("inspect_phone", "检查", "", obj(), emptySet(), "fixture") { ToolResult("fixture") },
+            Tool("finish_phone_task", "完成", "", obj("properties" to obj("evidence" to obj("type" to "string"))),
+                emptySet(), "fixture") { ToolResult("fixture", obj("phone_evidence" to it.str("evidence"))) }
+        )
+        val result = runPhoneAgent(models, tools, config, goal) { _, _ -> }
+        assertEquals("三项已核对", result.evidence)
+        assertNull(result.failure)
+        assertEquals(2, turns)
+    }
+
+    @Test
+    fun textWithoutADeviceResultCannotClaimCompletion() = runTest {
+        val models = object : Models {
+            override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>) =
+                object : ModelSession {
+                    override suspend fun next(onText: (String) -> Unit): List<FunctionCall> {
+                        onText("已完成")
+                        return emptyList()
+                    }
+                    override fun returnResults(results: List<Pair<FunctionCall, ToolResult>>) = Unit
+                }
+        }
+        val result = runPhoneAgent(models, emptyList(), config, goal) { _, _ -> }
+        assertNull(result.evidence)
+        assertNotNull(result.failure)
+    }
+
+    @Test
+    fun installedTargetIsResolvedWithoutGuessingDuplicateAppNames() {
+        val targets = listOf("app.hiddify.com" to "Hiddify", "one.copy" to "同名", "two.copy" to "同名")
+        assertEquals("app.hiddify.com", selectPhoneApp("Hiddify VPN", targets, { it.first }, { it.second }).first)
+        assertEquals("two.copy", selectPhoneApp("two.copy", targets, { it.first }, { it.second }).first)
+        val duplicate = assertThrows(ControlFailure::class.java) {
+            selectPhoneApp("同名", targets, { it.first }, { it.second })
+        }
+        assertEquals("app_ambiguous", duplicate.stage)
+    }
+
+    @Test
+    fun temporaryModeCanCloseWithoutPersistingItsPreviousMessages() {
+        val public = Conversation(turns = listOf(Turn(role = "user", text = "已保存的普通对话")))
+        val entered = UiState(conversation = public, history = listOf(public)).switchTemporary()
+        assertTrue(entered.privateMode)
+        assertTrue(entered.conversation.turns.isEmpty())
+        assertEquals(listOf(public), entered.history)
+        val privateState = entered.copy(conversation = entered.conversation.copy(
+            turns = listOf(Turn(role = "user", text = "临时内容"))))
+        val busy = privateState.copy(busy = true)
+        assertSame(busy, busy.switchTemporary())
+        val exited = privateState.switchTemporary()
+        assertFalse(exited.privateMode)
+        assertTrue(exited.conversation.turns.isEmpty())
+        assertNotEquals(privateState.conversation.id, exited.conversation.id)
+        assertEquals(listOf(public), exited.history)
+    }
+}
