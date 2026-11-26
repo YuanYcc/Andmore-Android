@@ -95,7 +95,7 @@ class ChatPhoneTest {
         }
         val result = runPhoneAgent(models, emptyList(), config, goal) { _, _ -> }
         assertNull(result.evidence)
-        assertNotNull(result.failure)
+        assertEquals("未取得目标应用中可核对的任务结果", result.failure)
     }
 
     @Test

@@ -1,6 +1,6 @@
 # Andmore AI
 
-Andmore AI 是 Android 13+ 的原生个人 Agent。通过 ChatGPT 订阅或 API Key 连接模型后，可以查询位置、地图商家、Steam、影音、邮件摘要和网页信息，也可以按次授权 AI 操作手机。0.5.0 更新手机控制与重要消息页面，加入本机无障碍自检和按 App、联系人定制的本地初筛。
+Andmore AI 是 Android 13+ 的原生个人 Agent。通过 ChatGPT 订阅或 API Key 连接模型后，可以查询位置、地图商家、Steam、影音、邮件摘要和网页信息。0.6.0 让普通聊天可以直接调用按次授权的手机控制，也可从输入栏锁形按钮退出临时对话。
 
 - [中文使用说明](docs/使用说明.md)
 - [API 配置说明](docs/API配置.md)
@@ -40,6 +40,8 @@ APK 默认位于 `app/build/outputs/apk/debug/app-debug.apk`。可用手机的�
 通知回调先用所选包名过滤，再读取候选通知的发件人。提交本机加密队列时重新核对保存的规则。按 App 的名单可继承默认名单、接受所有发件人或指定联系人。自动回复仍要求该 App 生效的具体个人名单。应用通过 Android 的通知访问和应用启动项接口获得所需范围。
 
 手机控制从用户明确选择的 App 进入。读取页面后，节点编号只在当前窗口的短期快照内可用。执行动作前再校验窗口、包名和节点身份。手动控制与自动回复互斥，任务期间通知可立即停止。向视觉模型发送截图需逐次授权且只使用 Android 14+ 的单窗口接口。诊断只记录阶段、原因和随机编号，保留最近 20 项。
+
+普通对话可调用 `control_phone_app`，解析已安装的目标 App 后显示任务确认。确认后的操作和「手机控制」页共用无障碍引擎。模型读取可见控件及其开关状态，用 `set_phone_toggle` 设置期望值，复查页面后才提交完成证据。Hiddify 分流提示区分 Bypass 和 Proxy only，并按设备实际页面查找选项。 [Hiddify 按应用分流](https://hiddify.com/app/Per-app-routing-in-Hiddify-app/)
 
 无障碍开关由 Android 管理。状态由系统设置和服务实际连接共同决定。服务在 `onServiceConnected` 注册可用实例，并按实例在 `onUnbind` 与 `onDestroy` 清理。离开应用页面时不会修改系统开关。代码遵循原生列表、可读层级与触控目标的 Material 3 设计。 [Android 无障碍服务生命周期](https://developer.android.com/guide/topics/ui/accessibility/views/service) · [Material 3 列表](https://m3.material.io/components/lists/overview) · [Compose 无障碍触控尺寸](https://developer.android.com/develop/ui/compose/accessibility/api-defaults)
 

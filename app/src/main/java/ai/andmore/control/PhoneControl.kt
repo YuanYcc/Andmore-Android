@@ -61,7 +61,7 @@ internal class PhoneControl(
         private set
 
     suspend fun waitForTarget() {
-        repeat(30) {
+        repeat(72) {
             val service = service()
             if (service.rootInActiveWindow?.packageName?.toString() == target.pkg) return
             delay(250)
@@ -107,6 +107,7 @@ internal class PhoneControl(
             obj("id" to i + 1, "label" to ref.label, "editable" to ref.node.isEditable,
                 "scrollable" to ref.node.isScrollable,
                 "checked" to ref.checked, "selected" to ref.node.isSelected.takeIf { it },
+                "state" to ref.node.stateDescription?.toString()?.trim()?.take(140),
                 "clickable" to (clickableParent(ref.node) != null))
         })))
     }
@@ -135,9 +136,10 @@ internal class PhoneControl(
             it.isEnabled && it.isVisibleToUser && it.isClickable && !sensitive(it)
     }
 
-    private fun checked(node: AccessibilityNodeInfo): Boolean? = when {
-        node.isCheckable -> node.isChecked
-        else -> clickableParent(node)?.takeIf { it.isCheckable }?.isChecked
+    private fun checked(node: AccessibilityNodeInfo): Boolean? {
+        val checkbox = node.takeIf { it.isCheckable } ?: clickableParent(node)?.takeIf { it.isCheckable } ?: return null
+        val state = checkbox.stateDescription?.toString().orEmpty()
+        return checkbox.isChecked.takeUnless { mixedToggleState.containsMatchIn(state) }
     }
 
     private fun click(node: AccessibilityNodeInfo) {
@@ -300,5 +302,9 @@ internal class PhoneControl(
                 result(obj("incomplete" to true, "reason" to it.str("reason").take(400)))
             }
         )
+    }
+
+    private companion object {
+        val mixedToggleState = Regex("mixed|indeterminate|半选|混合|部分选中", RegexOption.IGNORE_CASE)
     }
 }
