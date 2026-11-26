@@ -3,6 +3,7 @@ package ai.andmore.tools
 import ai.andmore.agent.*
 import ai.andmore.control.phoneAppTool
 import ai.andmore.control.phoneAppToolLabel
+import ai.andmore.control.phoneTaskOptions
 import ai.andmore.device.*
 import ai.andmore.store.Preferences
 import java.time.ZonedDateTime
@@ -24,7 +25,7 @@ private fun schema(vararg fields: Pair<String, JsonObject>, required: List<Strin
 
 class Toolset(
     private val device: DeviceActions, private val config: ServiceConfig, private val model: ModelConfig,
-    private val models: Models, http: Http
+    private val models: Models, http: Http, private val phoneRequest: String = ""
 ) {
     private val prefs = config.preferences
     private val web = WebSearch(http, config.secret("brave").takeUnless { "web" in prefs.disabled }.orEmpty(), prefs.searchBase)
@@ -223,10 +224,14 @@ class Toolset(
             Tool(phoneAppTool, phoneAppToolLabel,
                 "在用户明确要求实际操作某个已安装 App 时调用。弹出任务确认，再使用真实 Android 无障碍读取、点击、填写、查找和改设置。包括 Hiddify 的按应用 VPN 分流。",
                 schema("app" to prop("用户指定的已安装 App 名称或包名"),
-                    "task" to prop("用户要求实际执行与核对的步骤或目标，保留准确的 App 名单"),
+                    "task" to prop("用户要求实际执行与核对的目标，保留明确点名的 App 和扩展范围"),
+                    "use_luna" to prop("用户要求使用 Luna 执行手机控制", "boolean"),
+                    "expand_mainland_apps" to prop("Hiddify 绕过配置中，用户以举例方式要求补充常用大陆 App", "boolean"),
                     required = listOf("app", "task")),
                 setOf(Capability.ACCESSIBILITY), "Android 无障碍", 330_000, serial = true) {
-                device.controlPhoneApp(it.str("app"), it.str("task"), model)
+                val task = it.str("task")
+                device.controlPhoneApp(it.str("app"), task, model, phoneTaskOptions(
+                    phoneRequest.ifBlank { task }, it.bool("use_luna") == true, it.bool("expand_mainland_apps") == true))
             },
             Tool("open_application", "请求打开应用", "仅用户明确要求打开时调用。展示确认后用 Intent 启动，失败回退 HTTPS。",
                 schema("app" to prop("应用", "string", *AppLinks.destinations.map { it.name }.toTypedArray()), required = listOf("app")),

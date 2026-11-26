@@ -4,12 +4,39 @@ import ai.andmore.agent.*
 
 internal const val phoneAppTool = "control_phone_app"
 internal const val phoneAppToolLabel = "控制手机应用"
+internal const val hiddifyPackage = "app.hiddify.com"
+
+data class PhoneTaskOptions(val useLuna: Boolean = false, val expandMainlandApps: Boolean = false)
+
+private val commonMainlandApps = linkedMapOf(
+    "com.tencent.mm" to "微信", "tv.danmaku.bili" to "哔哩哔哩",
+    "com.autonavi.minimap" to "高德地图", "com.ss.android.ugc.aweme" to "抖音",
+    "com.tencent.mobileqq" to "QQ", "com.sankuai.meituan" to "美团",
+    "com.xingin.xhs" to "小红书", "com.sina.weibo" to "微博",
+    "com.taobao.taobao" to "淘宝", "com.jingdong.app.mall" to "京东",
+    "com.eg.android.AlipayGphone" to "支付宝"
+)
+
+internal fun installedMainlandCandidates(packages: Set<String>): List<String> =
+    commonMainlandApps.filterKeys { it in packages }.map { (pkg, title) -> "$title（$pkg）" }
+
+internal fun phoneTaskOptions(request: String, useLuna: Boolean, expandMainlandApps: Boolean): PhoneTaskOptions {
+    val explicitLuna = Regex("""(?i)(?<![a-z0-9])(?:6[ -]?)?luna(?![a-z0-9])""").containsMatchIn(request)
+    val rejectsExpansion = Regex("(?<!不)(?<!不是)只(?:添加|加|限)|仅限|不要添加其[他它]|不扩展|only these",
+        RegexOption.IGNORE_CASE)
+        .containsMatchIn(request)
+    val invitesExpansion = Regex("例如|比如|举例|常用大陆|大陆常用|国内常用|等常用|不(是)?只|for example|such as",
+        RegexOption.IGNORE_CASE).containsMatchIn(request)
+    return PhoneTaskOptions(useLuna || explicitLuna, !rejectsExpansion && (expandMainlandApps || invitesExpansion))
+}
 
 internal val chatPhoneInstructions = """
     你能通过 Andmore 的手机控制工具操作用户已安装的 Android App。若用户要你实际打开已安装 App 并修改设置、
     填写表单、搜索或核对界面（例如「在 Hiddify 把微信、哔哩哔哩和高德设为 VPN 直连」），先调用 control_phone_app
     指定目标 App 和明确任务。这是实际操作工具，应用会在手机上确认授权后打开目标并执行。不要在尝试前自称没有能力、
     要求截图，或把明确交给你执行的任务改写成教程。只询问执行必需且不能从当前页面判断的信息。
+    用户要求用 Luna 操控时传 use_luna。用户列举部分常用大陆 App 来配置 Hiddify 绕过时，保留原始目标和
+    例子并传 expand_mainland_apps。候选名单由手机检查后交用户确认。用户限定名单时只传指定项。
     单纯询问使用方法时可以解释。只要求打开 App 时可用打开应用工具。明确操作第三方 App 内的设置时，不要误用系统 VPN 设置。
     根据工具回传的已核对结果说明完成情况。真实受阻时给出失败步骤和 Error ID。
 """.trimIndent()
@@ -26,8 +53,9 @@ internal val phoneActionInstructions = """
     Hiddify 的按应用分流通常在设置 → 路由 → App-based routing（按应用路由）→ 选择应用。版本和语言可能不同，
     只能按手机当前界面操作。Bypass / Bypass selected / 绕过表示选中的 App 走直连。Proxy only 表示只代理选中的 App。
     不要为了添加几个应用擅自改变影响其他应用的全局路由模式、清空名单、改服务器或断开重连。
-    如绕过功能确实开启、模式确实为绕过，逐个查看并勾选微信（com.tencent.mm）、哔哩哔哩（tv.danmaku.bili）、
-    高德地图（com.autonavi.minimap）中用户实际要求的项；已勾选时保留。名称与包名应核对，分身或同名项不确定时询问。
+    如绕过功能确实开启、模式确实为绕过，逐个查看并勾选本次确认范围内的 App。附有已安装候选名单时，将
+    候选与用户原始例子合并去重，不只操作例子，也不要添加范围外的 App。已勾选时保留。核对名称和包名，
+    分身或同名项无法区分时跳过并报告。将已核对和仍未添加的项目分别写入结果。
     Hiddify 的 Auto / 自动项可能是半选的自动分流，也可能已被手动排除。看到 Auto 先核对状态描述，不能只根据布尔值
     或标签判断。确认自动规则已让该 App 绕过时保留，无法辨认时停止对该项操作，明确报告需要核对的项。
     若功能尚未开启、用户已明确要求配置绕过，且界面没有显示现有的冲突策略，可开启按应用路由并核对模式与已有名单。
@@ -73,7 +101,7 @@ internal fun <T> selectPhoneApp(app: String, targets: List<T>, packageOf: (T) ->
     val name = normalize(text)
     if (name.isBlank()) throw ControlFailure("app_not_found", "请提供目标 App 名称或包名")
     if (name in setOf("hiddify", "hiddifyvpn", "hiddifynext"))
-        targets.singleOrNull { packageOf(it) == "app.hiddify.com" }?.let { return it }
+        targets.singleOrNull { packageOf(it) == hiddifyPackage }?.let { return it }
     val names = targets.filter { normalize(nameOf(it)) == name }
     val matches = if (names.isNotEmpty()) names else targets.filter {
         val label = normalize(nameOf(it))

@@ -25,10 +25,11 @@ class ChatPhoneTest {
             override suspend fun screenshot(): Picture = error("不应要求截图")
             override suspend fun open(url: String, destination: Destination?, launcher: Boolean): String = error("不应打开网页")
             override suspend fun openVpnSettings(): String = error("不应打开系统 VPN 设置")
-            override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig): ToolResult {
+            override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig, options: PhoneTaskOptions): ToolResult {
                 assertEquals("Hiddify", app)
                 assertEquals(goal, task)
                 assertSame(config, model)
+                assertEquals(PhoneTaskOptions(useLuna = true, expandMainlandApps = true), options)
                 called = true
                 return ToolResult("fixture", obj("verified_result" to "三项已核对"))
             }
@@ -47,10 +48,21 @@ class ChatPhoneTest {
                 }
             }
         }
-        val tools = Toolset(device, ServiceConfig(Preferences(), emptyMap()), config, models, Http()).tools()
+        val tools = Toolset(device, ServiceConfig(Preferences(), emptyMap()), config, models, Http(),
+            phoneRequest = "用Luna打开 Hiddify，将例如微信、哔哩哔哩和高德地图等常用大陆 App 设为绕过 VPN").tools()
         Agent(tools, models).reply(config, listOf(Message("user", goal)), emptyList(), {}, { _, _, _ -> })
         assertTrue(called)
         assertEquals("三项已核对", result?.data?.str("verified_result"))
+    }
+
+    @Test
+    fun mainlandCandidateExpansionUsesInstalledPackagesAndHonorsAClosedList() {
+        assertFalse(phoneTaskOptions("在 Hiddify 只添加微信和 QQ，不扩展", false, true).expandMainlandApps)
+        assertTrue(phoneTaskOptions("用6Luna，不是只添加这三个，也看看其他大陆 App", false, false).expandMainlandApps)
+        assertTrue(phoneTaskOptions("用6Luna，不是只添加这三个", false, false).useLuna)
+        val installed = setOf("com.ss.android.ugc.aweme", "com.tencent.mobileqq", "com.example.douyin")
+        assertEquals(listOf("抖音（com.ss.android.ugc.aweme）", "QQ（com.tencent.mobileqq）"),
+            installedMainlandCandidates(installed))
     }
 
     @Test
