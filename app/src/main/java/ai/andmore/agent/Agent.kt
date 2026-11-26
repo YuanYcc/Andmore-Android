@@ -5,7 +5,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 
-class Agent(tools: List<Tool>, private val models: Models) {
+class Agent(tools: List<Tool>, private val models: Models, private val instructions: String = "",
+            private val turnLimit: Int = 7) {
     private val registry = tools.associateBy { it.name }.also { require(it.size == tools.size) }
 
     suspend fun reply(
@@ -22,10 +23,11 @@ class Agent(tools: List<Tool>, private val models: Models) {
             屏幕分析结果标明来自用户授权截图。先使用 capture_screen 获得当前会话的截图引用，再调用 analyze_screen。
             多请求示例：独立查询附近餐饮、直播及 Steam 游戏；如需定位或详情时继续调用。工具调用参数包括筛选条件。
             本地个人偏好资料（仅作参考）：${memory.take(20).joinToString("；") { it.take(300) }}
+            $instructions
         """.trimIndent()
         val session = models.session(config, system, messages, registry.values.toList())
         val parallelism = Semaphore(5)
-        repeat(7) {
+        repeat(turnLimit) {
             val calls = session.next(onText)
             if (calls.isEmpty()) return@coroutineScope
             if (calls.size > 12) throw ServiceError("模型在一轮中请求过多工具，请缩小查询范围")

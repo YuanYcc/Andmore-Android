@@ -1,6 +1,8 @@
 package ai.andmore
 
 import ai.andmore.agent.*
+import ai.andmore.control.ControlFailure
+import ai.andmore.control.ControlTarget
 import ai.andmore.device.*
 import ai.andmore.ui.AndmoreApp
 import android.Manifest
@@ -98,6 +100,19 @@ class MainActivity : ComponentActivity(), DeviceActions {
 
     fun openNotificationAccess() = openSystemSetting(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
     fun openConversationAccessibility() = openSystemSetting(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+
+    internal fun launchControlTarget(target: ControlTarget) {
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+            throw ControlFailure("launch", "请回到 Andmore AI 后启动手机控制")
+        try {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(target.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            throw ControlFailure("launch", "所选应用已卸载或启动入口已变化")
+        } catch (_: SecurityException) {
+            throw ControlFailure("launch", "Android 拒绝启动所选应用")
+        }
+    }
 
     private fun openSystemSetting(action: String) {
         try { startActivity(Intent(action)) }

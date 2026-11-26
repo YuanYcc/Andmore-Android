@@ -22,6 +22,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
     <application android:allowBackup="false" android:usesCleartextTraffic="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -33,6 +37,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver android:name=".control.PhoneStopReceiver" android:exported="false" />
         <service android:name=".automation.MessageNotifications" android:exported="true"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:label="Andmore 重要消息">
             <intent-filter>

@@ -74,7 +74,7 @@ data class ToolResult(
     )
 }
 
-enum class Capability { INTERNET, LOCATION, SCREEN, EXTERNAL_LINK, USER_DOCUMENT }
+enum class Capability { INTERNET, LOCATION, SCREEN, EXTERNAL_LINK, USER_DOCUMENT, ACCESSIBILITY }
 data class Tool(
     val name: String,
     val label: String,

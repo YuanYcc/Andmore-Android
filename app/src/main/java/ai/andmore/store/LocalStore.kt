@@ -3,12 +3,16 @@ package ai.andmore.store
 import ai.andmore.agent.*
 import ai.andmore.auth.ChatGptAccount
 import ai.andmore.automation.AutomationState
+import ai.andmore.control.ControlIssue
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.AtomicFile
 import kotlinx.serialization.Serializable
 import java.security.KeyStore
+import java.io.File
+import java.io.FileNotFoundException
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -69,60 +73,125 @@ class LocalStore(context: Context) {
     private val prefs = context.getSharedPreferences("andmore_private", Context.MODE_PRIVATE)
     private val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val alias = "andmore.local.v1"
+    private val loginFile = AtomicFile(File(context.noBackupFilesDir, "machine-login.aes"))
 
-    @Synchronized
-    private fun key(): SecretKey = (keys.getKey(alias, null) as? SecretKey) ?: run {
+    private fun key(): SecretKey = synchronized(keystoreLock) { (keys.getKey(alias, null) as? SecretKey) ?: run {
         KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256).build())
         }.generateKey()
+    } }
+
+    private fun encrypt(name: String, value: String): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
+        return cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun decrypt(name: String, bytes: ByteArray): String {
+        if (bytes.size < 28) throw ServiceError("本机加密文件格式无效")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
+        return cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
     }
 
     // 每条加密记录使用独立 IV，名称经 AAD 绑定，避免密文被调换。
     private fun write(name: String, value: String?, durable: Boolean = false) {
         val edit = prefs.edit()
         if (value == null) edit.remove(name)
-        else {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key())
-            cipher.updateAAD(name.toByteArray())
-            val bytes = cipher.iv + cipher.doFinal(value.toByteArray())
-            edit.putString(name, Base64.encodeToString(bytes, Base64.NO_WRAP))
-        }
+        else edit.putString(name, Base64.encodeToString(encrypt(name, value), Base64.NO_WRAP))
         if (durable) check(edit.commit()) { "本地加密存储写入失败" } else edit.apply()
     }
 
     private fun read(name: String): String? = prefs.getString(name, null)?.let {
-        val bytes = Base64.decode(it, Base64.NO_WRAP)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-        cipher.updateAAD(name.toByteArray())
-        cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
+        decrypt(name, Base64.decode(it, Base64.NO_WRAP))
     }
 
-    fun chatGptHost(): String = read("chatgpt.host") ?: ("urn:uuid:" + UUID.randomUUID()).also {
-        write("chatgpt.host", it, durable = true)
+    private fun saveLogin(values: Map<String, String>) {
+        val bytes = encrypt(loginDomain, json.encodeToString(values))
+        val stream = loginFile.startWrite()
+        try {
+            stream.write(bytes)
+            stream.fd.sync()
+            loginFile.finishWrite(stream)
+        } catch (e: Exception) {
+            loginFile.failWrite(stream)
+            throw e
+        }
+        // Android 的 AtomicFile 可能只记录重命名错误。回读验证后才允许清除旧数据。
+        check(loginFile.readFully().contentEquals(bytes)) { "本机登录文件写入校验失败" }
     }
-    fun chatGptAccounts() = read("chatgpt.accounts")?.let { json.decodeFromString<List<ChatGptAccount>>(it) }.orEmpty()
+
+    private fun login(): Map<String, String> {
+        val current = try { loginFile.readFully() } catch (e: FileNotFoundException) {
+            if (loginFile.baseFile.exists()) throw e
+            null
+        }
+        if (current != null) return json.decodeFromString(decrypt(loginDomain, current))
+        val legacy = prefs.all.keys.asSequence().filter(::isLoginRecord).associateWith { read(it).orEmpty() }
+        if (legacy.isNotEmpty()) {
+            saveLogin(legacy)
+            // 登录文件是唯一读取来源。只有校验成功后才删除旧版偏好中的登录字段。
+            prefs.edit().apply { legacy.keys.forEach { remove(it) } }.commit()
+        }
+        return legacy
+    }
+
+    private fun <T> loginAccess(change: (MutableMap<String, String>) -> T): T = synchronized(loginLock) {
+        val previous = login()
+        val next = previous.toMutableMap()
+        change(next).also { if (next != previous) saveLogin(next) }
+    }
+
+    fun chatGptHost(): String = loginAccess { it.getOrPut("chatgpt.host") { "urn:uuid:" + UUID.randomUUID() } }
+    fun chatGptAccounts() = loginAccess { it["chatgpt.accounts"] }?.let { json.decodeFromString<List<ChatGptAccount>>(it) }.orEmpty()
     fun saveChatGptAccounts(accounts: List<ChatGptAccount>) {
-        write("chatgpt.accounts", json.encodeToString(accounts), durable = true)
+        loginAccess { it["chatgpt.accounts"] = json.encodeToString(accounts) }
     }
 
     fun automation() = read("automation")?.let { json.decodeFromString<AutomationState>(it) } ?: AutomationState()
     fun saveAutomation(state: AutomationState) =
         write("automation", json.encodeToString(AutomationState.serializer(), state), durable = true)
 
-    fun secret(name: String) = read("key.$name").orEmpty()
-    fun setSecret(name: String, value: String) = write("key.$name", value.trim().ifBlank { null })
-    fun configured(name: String) = prefs.contains("key.$name")
-    fun preferences() = read("settings")?.let { json.decodeFromString<Preferences>(it) } ?: Preferences()
-    fun savePreferences(value: Preferences) = write("settings", json.encodeToString(Preferences.serializer(), value))
+    fun controlIssues() = read("control.issues")?.let { json.decodeFromString<List<ControlIssue>>(it) }.orEmpty()
+
+    fun recordControlIssue(issue: ControlIssue) = synchronized(diagnosticsLock) {
+        write("control.issues", json.encodeToString((listOf(issue) + controlIssues()).take(20)), durable = true)
+    }
+
+    fun secret(name: String) = loginAccess { it["key.$name"] }.orEmpty()
+    fun setSecret(name: String, value: String) { loginAccess { updateSecret(it, name, value) } }
+    fun configured(name: String) = loginAccess { "key.$name" in it }
+    fun preferences() = loginAccess { it["settings"] }?.let { json.decodeFromString<Preferences>(it) } ?: Preferences()
+    fun savePreferences(value: Preferences) = saveModelSettings(value)
+    fun saveModelSettings(value: Preferences, keyName: String? = null, keyValue: String = "") {
+        loginAccess {
+            it["settings"] = json.encodeToString(Preferences.serializer(), value)
+            if (keyName != null) updateSecret(it, keyName, keyValue)
+        }
+    }
+
+    private fun updateSecret(values: MutableMap<String, String>, name: String, value: String) {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) values.remove("key.$name") else values["key.$name"] = trimmed
+    }
     fun conversations() = read("history")?.let { json.decodeFromString<List<Conversation>>(it) }.orEmpty()
     fun saveConversations(value: List<Conversation>) = write("history", json.encodeToString(value.take(60)))
     fun memories() = read("memories")?.let { json.decodeFromString<List<Memory>>(it) }.orEmpty()
     fun saveMemories(value: List<Memory>) = write("memories", json.encodeToString(value))
+
+    private companion object {
+        const val loginDomain = "installation.login.v1"
+        val loginLock = Any()
+        val keystoreLock = Any()
+        val diagnosticsLock = Any()
+        fun isLoginRecord(name: String) = name == "settings" || name == "chatgpt.host" ||
+            name == "chatgpt.accounts" || name.startsWith("key.")
+    }
 }
 
 fun recall(query: String, history: List<Conversation>, currentId: String): List<String> {

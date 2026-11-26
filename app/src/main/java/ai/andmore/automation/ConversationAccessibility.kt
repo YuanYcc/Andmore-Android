@@ -21,8 +21,12 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 class ConversationAccessibility : AccessibilityService() {
+    internal var windowEpoch = 0L
+        private set
     override fun onServiceConnected() { attached = this }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) windowEpoch++
+    }
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
@@ -58,7 +62,7 @@ internal suspend fun openVerifiedConversation(context: Context, item: IncomingMe
         conversation.takeIf { it.root() != null }
     }
 
-private fun AccessibilityNodeInfo.visibleNodes(): List<AccessibilityNodeInfo> {
+internal fun AccessibilityNodeInfo.visibleNodes(): List<AccessibilityNodeInfo> {
     val result = mutableListOf<AccessibilityNodeInfo>()
     val stack = ArrayDeque<AccessibilityNodeInfo>()
     stack.add(this)
@@ -101,41 +105,7 @@ internal class VerifiedConversation(
     suspend fun capture(): Picture? = withContext(Dispatchers.Main.immediate) {
         if (Build.VERSION.SDK_INT < 34) return@withContext null
         val verified = root() ?: return@withContext null
-        val callbackPicture = suspendCancellableCoroutine<Picture?> { continuation ->
-            val callback = object : AccessibilityService.TakeScreenshotCallback {
-                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-                    val picture = result.hardwareBuffer.use { buffer ->
-                        if (!continuation.isActive) null else runCatching {
-                            val original = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace) ?: return@runCatching null
-                            val software = try { original.copy(Bitmap.Config.ARGB_8888, false) } finally { original.recycle() }
-                            if (software == null) return@runCatching null
-                            try {
-                                val ratio = (1_200.0 / maxOf(software.width, software.height)).coerceAtMost(1.0)
-                                val image = if (ratio == 1.0) software else Bitmap.createScaledBitmap(software,
-                                    (software.width * ratio).toInt().coerceAtLeast(1),
-                                    (software.height * ratio).toInt().coerceAtLeast(1), true)
-                                try {
-                                    val bytes = ByteArrayOutputStream()
-                                    if (!image.compress(Bitmap.CompressFormat.JPEG, 80, bytes)) return@runCatching null
-                                    Picture(Base64.getEncoder().encodeToString(bytes.toByteArray()))
-                                } finally { if (image !== software) image.recycle() }
-                            } finally { software.recycle() }
-                        }.getOrNull()
-                    }
-                    if (continuation.isActive) continuation.resume(picture)
-                }
-                override fun onFailure(errorCode: Int) {
-                    if (continuation.isActive) continuation.resume(null)
-                }
-            }
-            val executor = Dispatchers.IO.asExecutor()
-            try {
-                service.takeScreenshotOfWindow(verified.windowId, executor, callback)
-            } catch (_: RuntimeException) {
-                if (continuation.isActive) continuation.resume(null)
-            }
-        }
-        callbackPicture.takeIf { root()?.windowId == verified.windowId }
+        captureWindow(service, verified.windowId).takeIf { root()?.windowId == verified.windowId }
     }
 
     suspend fun prepareReply(text: String): (suspend () -> Unit)? = withContext(Dispatchers.Main.immediate) {
@@ -165,4 +135,43 @@ internal class VerifiedConversation(
     }
 }
 
-private fun AccessibilityNodeInfo.bounds() = Rect().also(::getBoundsInScreen)
+internal fun AccessibilityNodeInfo.bounds() = Rect().also(::getBoundsInScreen)
+
+
+internal suspend fun captureWindow(service: ConversationAccessibility, windowId: Int): Picture? {
+    if (Build.VERSION.SDK_INT < 34) return null
+    return suspendCancellableCoroutine<Picture?> { continuation ->
+        val callback = object : AccessibilityService.TakeScreenshotCallback {
+            override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                val picture = result.hardwareBuffer.use { buffer ->
+                    if (!continuation.isActive) null else runCatching {
+                        val original = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace) ?: return@runCatching null
+                        val software = try { original.copy(Bitmap.Config.ARGB_8888, false) } finally { original.recycle() }
+                        if (software == null) return@runCatching null
+                        try {
+                            val ratio = (1_200.0 / maxOf(software.width, software.height)).coerceAtMost(1.0)
+                            val image = if (ratio == 1.0) software else Bitmap.createScaledBitmap(software,
+                                (software.width * ratio).toInt().coerceAtLeast(1),
+                                (software.height * ratio).toInt().coerceAtLeast(1), true)
+                            try {
+                                val bytes = ByteArrayOutputStream()
+                                if (!image.compress(Bitmap.CompressFormat.JPEG, 80, bytes)) return@runCatching null
+                                Picture(Base64.getEncoder().encodeToString(bytes.toByteArray()))
+                            } finally { if (image !== software) image.recycle() }
+                        } finally { software.recycle() }
+                    }.getOrNull()
+                }
+                if (continuation.isActive) continuation.resume(picture)
+            }
+            override fun onFailure(errorCode: Int) {
+                if (continuation.isActive) continuation.resume(null)
+            }
+        }
+        val executor = Dispatchers.IO.asExecutor()
+        try {
+            service.takeScreenshotOfWindow(windowId, executor, callback)
+        } catch (_: RuntimeException) {
+            if (continuation.isActive) continuation.resume(null)
+        }
+    }
+}
