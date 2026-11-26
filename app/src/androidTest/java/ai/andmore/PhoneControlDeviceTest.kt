@@ -2,7 +2,6 @@ package ai.andmore
 
 import ai.andmore.agent.*
 import ai.andmore.automation.ConversationAccessibility
-import ai.andmore.control.ControlFailure
 import ai.andmore.control.ControlIssue
 import ai.andmore.control.ControlTarget
 import ai.andmore.control.PhoneControl
@@ -42,16 +41,7 @@ class PhoneControlDeviceTest {
         val tools = engine.tools().associateBy { it.name }
         withContext(Dispatchers.Main) {
             context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            withTimeout(40_000) {
-                while (true) {
-                    try {
-                        engine.waitForTarget()
-                        break
-                    } catch (e: ControlFailure) {
-                        if (e.stage != "launch") throw e
-                    }
-                }
-            }
+            engine.waitForTarget()
         }
         val snapshot = tools.getValue("inspect_phone").run(obj())
         assertNull(snapshot.error, snapshot.error)
@@ -62,6 +52,7 @@ class PhoneControlDeviceTest {
         assertNotNull("应在实际系统设置窗口中找到网络入口", row)
         val action = tools.getValue("click_phone_node").run(obj("id" to row!!.int("id")))
         assertNull(action.error, action.error)
+        assertTrue(action.data["page"].fields()["nodes"].items().isNotEmpty())
         val stale = tools.getValue("click_phone_node").run(obj("id" to row.int("id")))
         assertEquals("unknown_node", issues.last().stage)
         assertEquals(issues.last().id, stale.data.str("error_id"))
