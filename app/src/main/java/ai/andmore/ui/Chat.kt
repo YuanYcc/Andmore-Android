@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -461,7 +462,9 @@ private fun TurnBubble(turn: Turn, open: (String) -> Unit, preview: (ResultCard)
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Surface(Modifier.widthIn(max = 590.dp).fillMaxWidth(.88f), shape = RoundedCornerShape(21.dp, 21.dp, 5.dp, 21.dp),
                 color = c.secondaryContainer, contentColor = c.onSecondaryContainer) {
-                Text(turn.text, Modifier.padding(horizontal = 15.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyLarge)
+                SelectionContainer(Modifier.padding(horizontal = 15.dp, vertical = 12.dp)) {
+                    Text(turn.text, style = MaterialTheme.typography.bodyLarge)
+                }
             }
         }
     } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
