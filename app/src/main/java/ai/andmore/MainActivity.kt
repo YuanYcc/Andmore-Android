@@ -3,10 +3,12 @@ package ai.andmore
 import ai.andmore.agent.*
 import ai.andmore.control.ControlFailure
 import ai.andmore.control.ControlTarget
+import ai.andmore.control.PhoneTaskOptions
 import ai.andmore.device.*
 import ai.andmore.ui.AndmoreApp
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -23,6 +25,7 @@ import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -114,11 +117,22 @@ class MainActivity : ComponentActivity(), DeviceActions {
         }
     }
 
-    internal fun returnFromPhoneControl() {
-        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+    internal suspend fun returnFromPhoneControl(originTaskId: Int) {
+        fun resumed() = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        // 刚启动时立刻停止，目标窗口的切换可能仍在主队列等待。
+        if (resumed()) delay(200)
+        if (resumed()) return
+        val moved = runCatching {
+            val task = getSystemService(ActivityManager::class.java).appTasks
+                .firstOrNull { it.taskInfo.taskId == originTaskId }
+            task?.moveToFront()
+            task != null
+        }.getOrDefault(false)
+        if (moved) delay(400)
+        if (resumed()) return
         val launcher = ai.andmore.automation.ConversationAccessibility.attached ?: this
         launcher.startActivity(Intent(this, MainActivity::class.java).addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
 
     private fun openSystemSetting(action: String) {
@@ -231,8 +245,8 @@ class MainActivity : ComponentActivity(), DeviceActions {
         }
     }
 
-    override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig): ToolResult =
-        vm.runChatPhoneControl(this, app, task, model)
+    override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig, options: PhoneTaskOptions): ToolResult =
+        vm.runChatPhoneControl(this, app, task, model, options)
 
     override suspend fun readUserDocument(): UserDocument {
         val picked = withContext(Dispatchers.Main.immediate) {

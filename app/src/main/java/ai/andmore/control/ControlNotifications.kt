@@ -39,13 +39,13 @@ internal object ControlNotifications {
             .setOngoing(true).addAction(0, "停止操作", stopIntent).build())
     }
 
-    fun clear(context: Context) {
-        context.getSystemService(NotificationManager::class.java).cancel(notificationId)
-    }
-
-    fun complete(context: Context, problem: ControlIssue?) {
-        val title = if (problem == null) "手机控制已完成" else "手机控制遇到问题"
-        val message = problem?.let { "Error ID ${it.id}" } ?: "点此查看结果"
+    fun complete(context: Context, problem: ControlIssue?, stopped: Boolean) {
+        val title = when {
+            stopped -> "手机控制已停止"
+            problem != null -> "手机控制遇到问题"
+            else -> "手机控制已完成"
+        }
+        val message = problem?.let { "点此返回 Andmore AI · Error ID ${it.id}" } ?: "点此返回 Andmore AI"
         context.getSystemService(NotificationManager::class.java).notify(notificationId,
             builder(context, title, message).setAutoCancel(true).build())
     }

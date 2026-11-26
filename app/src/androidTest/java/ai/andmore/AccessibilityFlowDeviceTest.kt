@@ -12,7 +12,9 @@ import ai.andmore.control.checkText
 import android.app.AlertDialog
 import android.app.UiAutomation
 import android.content.ComponentName
+import android.content.Intent
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -35,6 +37,35 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AccessibilityFlowDeviceTest {
+    @Test
+    fun restoresOriginalAndmoreTaskAfterOpeningAnotherApp() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("andmore_control") == "isolated_emulator")
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val bridge = instrument.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var origin: MainActivity
+            var taskId = -1
+            scenario.onActivity { activity ->
+                origin = activity
+                taskId = activity.taskId
+                activity.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            runBlocking {
+                withTimeout(30_000) {
+                    while (bridge.rootInActiveWindow?.packageName?.toString() != "com.android.settings") delay(200)
+                }
+                withContext(Dispatchers.Main) { origin.returnFromPhoneControl(taskId) }
+                withTimeout(20_000) {
+                    while (bridge.rootInActiveWindow?.packageName?.toString() != origin.packageName) delay(200)
+                }
+            }
+            scenario.onActivity { activity ->
+                assertSame(origin, activity)
+                assertEquals(taskId, activity.taskId)
+            }
+        }
+    }
+
     @Test
     fun bindingSurvivesPageExitAndRealNativeControlsCanBeClickedAndFilled() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("andmore_control") == "isolated_emulator")

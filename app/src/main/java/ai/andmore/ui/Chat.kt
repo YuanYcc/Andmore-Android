@@ -138,7 +138,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                                 vm.send(draft, activity)
                                 draft = ""
                             }
-                        }, vm::cancelTurn)
+                        }, vm::stopReply)
                     }
                 }
             }
@@ -204,6 +204,7 @@ private fun ChatPhoneConsent(request: PhoneControlConfirmation) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(request.pkg, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                 Text(request.goal)
+                Text("执行模型 ${request.model}", style = MaterialTheme.typography.labelMedium)
                 Text("保持手机解锁。该 App 当前页面的可见控件会交给模型。可以从通知栏随时停止。",
                     style = MaterialTheme.typography.bodySmall)
                 PanelToggle("授权发送消息或提交内容", allowSend) { allowSend = it }

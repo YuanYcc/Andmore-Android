@@ -26,7 +26,9 @@ import kotlinx.coroutines.flow.*
 data class Progress(val id: String, val label: String, val status: String, val error: String? = null)
 data class LinkConfirmation(val title: String, val url: String, val answer: (Boolean) -> Unit)
 data class PhoneConsent(val allowSend: Boolean, val allowVision: Boolean)
-data class PhoneControlConfirmation(val app: String, val pkg: String, val goal: String, val answer: (PhoneConsent?) -> Unit)
+data class PhoneControlConfirmation(
+    val app: String, val pkg: String, val goal: String, val model: String, val answer: (PhoneConsent?) -> Unit
+)
 data class PhoneControlStatus(
     val active: Boolean = false,
     val step: String = "",
@@ -351,21 +353,34 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal suspend fun runChatPhoneControl(activity: MainActivity, app: String, goal: String,
-                                             config: ModelConfig): ToolResult = withContext(Dispatchers.Main.immediate) {
+                                             config: ModelConfig, options: PhoneTaskOptions): ToolResult = withContext(Dispatchers.Main.immediate) {
         try {
-            val task = goal.trim().take(800).ifBlank { throw ControlFailure("task_empty", "请明确在目标 App 中执行的任务") }
+            val requested = goal.trim().take(800).ifBlank { throw ControlFailure("task_empty", "请明确在目标 App 中执行的任务") }
             setPrivate()
-            val target = selectPhoneApp(app, availableControlTargets(), ControlTarget::pkg, ControlTarget::title)
+            val targets = availableControlTargets()
+            val target = selectPhoneApp(app, targets, ControlTarget::pkg, ControlTarget::title)
+            val task = if (target.pkg == hiddifyPackage && options.expandMainlandApps) {
+                val candidates = installedMainlandCandidates(targets.mapTo(mutableSetOf(), ControlTarget::pkg))
+                if (candidates.isEmpty()) requested else requested +
+                    "\n\n本机已安装的补充候选（与上面的明确要求合并，确认后一起检查）：\n" +
+                    candidates.joinToString("\n") { "• $it" }
+            } else requested
+            val executionConfig = if (options.useLuna) {
+                val luna = withContext(Dispatchers.IO) { store.automation().settings.luna }
+                config.copy(model = luna.ifBlank { "gpt-6-luna" })
+            } else config
             requireAccessibility()
             val confirmed = CompletableDeferred<PhoneConsent?>()
-            mutable.update { it.copy(phonePrompt = PhoneControlConfirmation(target.title, target.pkg, task) { choice -> confirmed.complete(choice) }) }
+            mutable.update { it.copy(phonePrompt = PhoneControlConfirmation(target.title, target.pkg, task, executionConfig.model) {
+                choice -> confirmed.complete(choice)
+            }) }
             val consent = try {
                 withTimeoutOrNull(48_000) { confirmed.await() }
             } finally {
                 confirmed.cancel()
                 mutable.update { it.copy(phonePrompt = null) }
             } ?: throw ControlFailure("consent", "用户未确认本次手机控制")
-            executePhoneTask(activity, target, task, consent, config.provider, fromChat = true) { config }
+            executePhoneTask(activity, target, task, consent, executionConfig.provider, fromChat = true) { executionConfig }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -376,7 +391,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun failedPhoneResult(reason: String, issue: ControlIssue) = ToolResult("Android 无障碍",
         obj("error_id" to issue.id, "device_task" to true,
-            "fatal_phone" to (issue.stage == "load_timeout" || issue.stage == "timeout")),
+            "fatal_phone" to (issue.stage in setOf("load_timeout", "timeout", "stopped"))),
         error = "${reason.take(400)}（Error ID ${issue.id}）", sensitive = true, live = false)
 
     private suspend fun executePhoneTask(
@@ -396,7 +411,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         var notificationShown = false
         var lastIssue: ControlIssue? = null
         var explanation: String? = null
-        var launched = false
+        var originTaskId: Int? = null
         var controller: PhoneControl? = null
         val memoryEnabled = state.value.preferences.memory
         val experienceKey = if (memoryEnabled) phoneFingerprint(target.pkg + "\n" + task.trim()) else null
@@ -430,8 +445,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 recordControlIssue(stage, reason).also { lastIssue = it }
             }
             controller = control
+            val taskId = activity.taskId
             activity.launchControlTarget(target)
-            launched = true
+            originTaskId = taskId
             val work = async(start = CoroutineStart.LAZY) {
                 withTimeoutOrNull(180_000) {
                     control.waitForTarget()
@@ -472,12 +488,16 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             val reason = explanation?.trim()?.takeIf(String::isNotBlank) ?: issue.reason
             phone.update { it.copy(step = if (stage == "stopped") "已停止" else "任务未完成", answer = reason,
                 usage = meter.summary(), failure = incompleteLine(task), issue = issue) }
-            if (launched && stage != "stopped") runCatching { activity.returnFromPhoneControl() }
             failedPhoneResult(reason, issue)
         } finally {
+            // 成功、失败、超时与协程取消都在此收尾。先保留可点击的返回入口。
             if (notificationShown) runCatching {
-                if (phone.value.step == "已停止") ControlNotifications.clear(context)
-                else ControlNotifications.complete(context, phone.value.issue)
+                ControlNotifications.complete(context, phone.value.issue, stopped = phone.value.step == "已停止")
+            }
+            originTaskId?.let { taskId ->
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    runCatching { activity.returnFromPhoneControl(taskId) }
+                }
             }
             if (locked) {
                 AutomationRuntime.execution.unlock()
@@ -763,7 +783,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 val prefs = previous.preferences
                 val config = model(previous).copy(onUsage = meter::record)
                 val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
-                val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http)
+                val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http, phoneRequest = input)
                 val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
                     if (prefs.recall && !state.value.privateMode)
                         recall(input, previous.history, previous.conversation.id) else emptyList() else emptyList()
@@ -846,6 +866,11 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         sequence++
         turnJob?.cancel()
         mutable.update { it.copy(busy = false, streaming = "", cards = emptyList(), runningTools = emptyList(), link = null, phonePrompt = null) }
+    }
+
+    fun stopReply() {
+        if (phone.value.active && turnJob?.isActive == true) stopPhoneControl()
+        else cancelTurn()
     }
 
     fun analyzeScreen(activity: MainActivity, continuous: Boolean, question: String) {
