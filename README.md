@@ -1,6 +1,6 @@
 # Andmore AI
 
-Andmore AI 是 Android 13+ 的原生个人 Agent。通过 ChatGPT 订阅或 API Key 连接模型后，可以在对话中查询位置、地图商家、Steam、影音、邮件摘要和网页信息。0.4.0 新增按次授权的手机控制、本机 Error ID 和同设备覆盖升级的加密登录文件。应用通过 Android 官方权限界面获取定位、屏幕共享、通知读取和无障碍授权。
+Andmore AI 是 Android 13+ 的原生个人 Agent。通过 ChatGPT 订阅或 API Key 连接模型后，可以查询位置、地图商家、Steam、影音、邮件摘要和网页信息，也可以按次授权 AI 操作手机。0.5.0 更新手机控制与重要消息页面，加入本机无障碍自检和按 App、联系人定制的本地初筛。
 
 - [中文使用说明](docs/使用说明.md)
 - [API 配置说明](docs/API配置.md)
@@ -37,7 +37,11 @@ APK 默认位于 `app/build/outputs/apk/debug/app-debug.apk`。可用手机的�
 
 后台任务由通知事件启动。用户允许后，WorkManager 合并待处理通知。任务和独立 Luna 分类共享同一把锁。锁屏等待会在解锁或再次打开 Andmore AI 时恢复。回复前先尝试通知的 RemoteInput 接口，再按用户配置访问已核对的对话界面。发送前持久化状态，以便进程异常中断后提示核对，避免自动重复发送。
 
+通知回调先用所选包名过滤，再读取候选通知的发件人。提交本机加密队列时重新核对保存的规则。按 App 的名单可继承默认名单、接受所有发件人或指定联系人。自动回复仍要求该 App 生效的具体个人名单。应用通过 Android 的通知访问和应用启动项接口获得所需范围。
+
 手机控制从用户明确选择的 App 进入。读取页面后，节点编号只在当前窗口的短期快照内可用。执行动作前再校验窗口、包名和节点身份。手动控制与自动回复互斥，任务期间通知可立即停止。向视觉模型发送截图需逐次授权且只使用 Android 14+ 的单窗口接口。诊断只记录阶段、原因和随机编号，保留最近 20 项。
+
+无障碍开关由 Android 管理。状态由系统设置和服务实际连接共同决定。服务在 `onServiceConnected` 注册可用实例，并按实例在 `onUnbind` 与 `onDestroy` 清理。离开应用页面时不会修改系统开关。代码遵循原生列表、可读层级与触控目标的 Material 3 设计。 [Android 无障碍服务生命周期](https://developer.android.com/guide/topics/ui/accessibility/views/service) · [Material 3 列表](https://m3.material.io/components/lists/overview) · [Compose 无障碍触控尺寸](https://developer.android.com/develop/ui/compose/accessibility/api-defaults)
 
 新增服务时，在 `tools` 目录封装客户端，将带权限声明、参数 Schema、来源与超时的 `Tool` 注册进 `Toolset`。由服务端返回的结果才能进入原生卡片，无法确认的字段留空或返回错误。权限请求通过 `DeviceActions` 触发。HTTPS 只读请求在短暂网络失败、429 或 5xx 时重试一次，超时或取消时关闭请求。模型流中途失败会反馈错误，避免重新发起可能计费的模型请求。
 

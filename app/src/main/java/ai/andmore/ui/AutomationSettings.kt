@@ -8,10 +8,15 @@ import ai.andmore.agent.serviceMessage
 import ai.andmore.auth.CHATGPT_PROFILE
 import ai.andmore.automation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -22,103 +27,195 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     val active by vm.automationTier.collectAsStateWithLifecycle()
     var settings by remember(state.settings) { mutableStateOf(state.settings) }
     val scope = rememberCoroutineScope()
+    var apps by remember { mutableStateOf<List<AppChoice>>(emptyList()) }
+    var showApps by rememberSaveable { mutableStateOf(false) }
+    var showScopes by rememberSaveable { mutableStateOf(false) }
+    var editingPackage by rememberSaveable { mutableStateOf<String?>(null) }
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
+    var showModels by rememberSaveable { mutableStateOf(false) }
     var apiCheck by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
 
-    Text("重要消息与自动任务", style = MaterialTheme.typography.headlineMedium)
-    Text(active?.let { "执行中 · ${it.name}" } ?: "空闲 · Luna", style = MaterialTheme.typography.labelMedium)
-    Text("启用后，手机先在本地筛选通知。符合设置的内容会发送给所选模型。空队列时无模型调用。自动发送还需要单独启用。")
+    LaunchedEffect(Unit) { apps = vm.availableControlTargets().map { AppChoice(it.pkg, it.title) } }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(onClick = activity::openNotificationAccess) {
-            Text(if (ui.automationNotificationAccess) "管理通知读取" else "授权读取通知")
+    val installed = apps.associateBy(AppChoice::pkg)
+    fun label(pkg: String) = installed[pkg]?.title ?: platformNames[pkg] ?: pkg
+    val chosenNames = settings.apps.take(3).joinToString("、", transform = ::label)
+    val chosenDescription = when (settings.apps.size) {
+        0 -> "从已安装的 App 选择，也可添加包名"
+        in 1..3 -> chosenNames
+        else -> "$chosenNames 等 ${settings.apps.size} 个"
+    }
+    val defaultCount = contactNames(settings.contacts).size
+    val customized = settings.apps.count { it in settings.appContacts }
+
+    ControlHeader("重要消息", "本机先按名单筛选，再由 Luna 判断消息是否重要。", Icons.Outlined.FilterAlt)
+
+    ControlSection("后台监听") {
+        Text(active?.let { "当前执行 · ${it.name}" } ?: if (state.settings.enabled) "规则已启用" else "规则已暂停",
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        PanelToggle("启用重要消息任务", settings.enabled) { settings = settings.copy(enabled = it) }
+        PanelLink(if (ui.automationNotificationAccess) "通知读取已授权" else "授权读取通知",
+            "系统通知将按已保存的规则筛选", onClick = activity::openNotificationAccess)
+    }
+
+    ControlSection("初筛名单") {
+        PanelLink("选择通知来源", chosenDescription) { showApps = true }
+        HorizontalDivider()
+        OutlinedTextField(settings.contacts, { settings = settings.copy(contacts = it.take(3000)) },
+            label = { Text("默认联系人，每行一个") }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
+        Text(if (defaultCount == 0) "默认接收所选 App 的所有发件人" else "默认匹配 $defaultCount 位联系人",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        PanelLink("为单个 App 设置联系人", if (customized == 0) "各 App 默认使用上面的名单"
+            else "$customized 个 App 使用独立名单", settings.apps.isNotEmpty()) { showScopes = true }
+    }
+
+    ControlSection("提交与执行") {
+        PanelToggle("先编辑或确认，再提交给 AI", settings.review) { settings = settings.copy(review = it) }
+        OutlinedTextField(settings.instruction, { settings = settings.copy(instruction = it.take(1000)) },
+            label = { Text("识别重要消息后执行的任务") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
+        PanelLink(if (showPrivacy) "收起消息字段与动作" else "消息字段与动作",
+            "脱敏、打开会话和自动回复") { showPrivacy = !showPrivacy }
+        if (showPrivacy) {
+            PanelToggle("向模型提供发件人", settings.includeSender) { settings = settings.copy(includeSender = it) }
+            PanelToggle("向模型提供正文", settings.includeBody) { settings = settings.copy(includeBody = it) }
+            OutlinedTextField(settings.redact, { settings = settings.copy(redact = it.take(1400)) },
+                label = { Text("发送前隐藏的词，每行一个") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
+            AccessibilityRow(ui.accessibility, activity::openConversationAccessibility)
+            PanelToggle("解锁后打开已核对的目标会话", settings.openConversation) {
+                settings = settings.copy(openConversation = it)
+            }
+            PanelToggle("必要时分析会话截图（Android 14+）", settings.screenshots) {
+                settings = settings.copy(screenshots = it)
+            }
+            PanelToggle("允许向名单内的个人会话自动回复", settings.sendReplies) {
+                settings = settings.copy(sendReplies = it)
+            }
         }
-        OutlinedButton(onClick = activity::openConversationAccessibility) {
-            Text(if (ui.automationScreenAccess) "管理无障碍" else "授权无障碍")
+
+        val model = ui.modelProfiles.firstOrNull { it.id == settings.profileId }
+        PanelLink(if (showModels) "收起模型与延时" else "模型与延时", model?.name ?: settings.profileId) {
+            showModels = !showModels
+        }
+        if (showModels) {
+            var delay by remember(state.settings) { mutableStateOf(settings.delayMinutes.toString()) }
+            OutlinedTextField(delay, { raw ->
+                delay = raw.filter(Char::isDigit).take(4)
+                settings = settings.copy(delayMinutes = (delay.toIntOrNull() ?: 0).coerceIn(0, 1440))
+            }, label = { Text("任务延迟分钟，0 表示尽快") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            TextButton(onClick = {
+                settings = settings.copy(profileId = ui.profile.id,
+                    accountId = ui.chatGptAccount?.clientId.takeIf { ui.profile.id == CHATGPT_PROFILE })
+                apiCheck = null
+            }) { Text("使用目前聊天的模型连接") }
+            OutlinedTextField(settings.luna, { settings = settings.copy(luna = it.take(140)) },
+                label = { Text("Luna 模型 ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(settings.sol, { settings = settings.copy(sol = it.take(140)) },
+                label = { Text("Sol 模型 ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(settings.astra, { settings = settings.copy(astra = it.take(140)) },
+                label = { Text("Astra 模型 ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            TextButton(enabled = !checking, onClick = {
+                val current = settings
+                checking = true
+                scope.launch {
+                    try { apiCheck = serviceAttempt { vm.checkAutomationModels(current) }.fold({ it }, ::serviceMessage) }
+                    finally { checking = false }
+                }
+            }) { Text(if (checking) "读取模型目录…" else "核对三档模型目录") }
+            apiCheck?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }
     }
-    AutomationSwitch("启用后台重要消息", settings.enabled) { settings = settings.copy(enabled = it) }
-    Text("只监听勾选的 App", style = MaterialTheme.typography.titleMedium)
-    platformNames.forEach { (id, app) ->
-        AutomationSwitch(app, id in settings.apps) { checked ->
-            settings = settings.copy(apps = if (checked) settings.apps + id else settings.apps - id)
-        }
-    }
-
-    Text("发送给 AI 的内容", style = MaterialTheme.typography.titleMedium)
-    OutlinedTextField(settings.contacts, { settings = settings.copy(contacts = it.take(1600)) },
-        label = { Text("重要联系人，每行一个，空白代表选中的 App") },
-        modifier = Modifier.fillMaxWidth(), maxLines = 5)
-    AutomationSwitch("提供发件人", settings.includeSender) { settings = settings.copy(includeSender = it) }
-    AutomationSwitch("提供正文", settings.includeBody) { settings = settings.copy(includeBody = it) }
-    OutlinedTextField(settings.redact, { settings = settings.copy(redact = it.take(1400)) },
-        label = { Text("发送前隐藏的词语，每行一个") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
-    AutomationSwitch("先编辑或确认，再交给 AI", settings.review) { settings = settings.copy(review = it) }
-
-    Text("任务权限与模型", style = MaterialTheme.typography.titleMedium)
-    AutomationSwitch("已解锁时打开核对过的目标会话", settings.openConversation) {
-        settings = settings.copy(openConversation = it)
-    }
-    AutomationSwitch("必要时分析会话截图（Android 14+）", settings.screenshots) {
-        settings = settings.copy(screenshots = it)
-    }
-    AutomationSwitch("允许向名单中的个人会话自动回复", settings.sendReplies) {
-        settings = settings.copy(sendReplies = it)
-    }
-    Text("尽量走通知快捷回复。需要触控时会核对当前会话和发送按钮。")
-    OutlinedTextField(settings.instruction, { settings = settings.copy(instruction = it.take(1000)) },
-        label = { Text("识别重要消息后执行的任务说明") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
-    var delay by remember(state.settings) { mutableStateOf(settings.delayMinutes.toString()) }
-    OutlinedTextField(delay, { raw ->
-        delay = raw.filter(Char::isDigit).take(4)
-        settings = settings.copy(delayMinutes = (delay.toIntOrNull() ?: 0).coerceIn(0, 1440))
-    }, label = { Text("任务延迟分钟，0 表示尽快") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-
-    val selected = ui.modelProfiles.firstOrNull { it.id == settings.profileId }
-    Text("当前自动任务连接：${selected?.name ?: settings.profileId}")
-    TextButton(onClick = {
-        settings = settings.copy(profileId = ui.profile.id,
-            accountId = ui.chatGptAccount?.clientId.takeIf { ui.profile.id == CHATGPT_PROFILE })
-        apiCheck = null
-    }) { Text("使用目前聊天的模型连接") }
-
-    OutlinedTextField(settings.luna, { settings = settings.copy(luna = it.take(140)) },
-        label = { Text("Luna 模型 ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-    OutlinedTextField(settings.sol, { settings = settings.copy(sol = it.take(140)) },
-        label = { Text("Sol 模型 ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-    OutlinedTextField(settings.astra, { settings = settings.copy(astra = it.take(140)) },
-        label = { Text("Astra 模型 ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-    TextButton(enabled = !checking, onClick = {
-        val current = settings
-        checking = true
-        scope.launch {
-            try { apiCheck = serviceAttempt { vm.checkAutomationModels(current) }.fold({ it }, ::serviceMessage) }
-            finally { checking = false }
-        }
-    }) { Text(if (checking) "读取模型目录…" else "核对三档模型目录") }
-    apiCheck?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-    Button(onClick = { vm.saveAutomation(settings) }) { Text("保存自动任务设置") }
+    Button(onClick = { vm.saveAutomation(settings) }, enabled = settings != state.settings,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 49.dp)) { Text("保存初筛与自动任务") }
 
     val inbox = state.queue.filter { it.phase == MessagePhase.INBOX }
-    if (inbox.isNotEmpty()) {
-        Text("待提交给 AI 的消息", style = MaterialTheme.typography.titleMedium)
-        inbox.take(8).forEach { item -> EditableNotification(item, state.settings, vm) }
-    }
     val queued = state.queue.count { it.phase != MessagePhase.INBOX }
-    if (queued > 0) Text("等待执行：$queued 项")
+    if (inbox.isNotEmpty() || queued > 0) {
+        ControlSection("待处理消息") {
+            if (queued > 0) Text("$queued 项等待执行", style = MaterialTheme.typography.bodySmall)
+            inbox.take(8).forEach { EditableNotification(it, state.settings, vm) }
+        }
+    }
     if (state.reports.isNotEmpty()) {
-        Text("最近任务结果", style = MaterialTheme.typography.titleMedium)
-        state.reports.take(8).forEach { report ->
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(report.title, style = MaterialTheme.typography.titleMedium)
-                    Text(report.text)
-                    report.usage?.let { Text(it.label(), style = MaterialTheme.typography.labelMedium) }
-                    report.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        ControlSection("最近任务结果") {
+            state.reports.take(8).forEach { report ->
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(report.title, style = MaterialTheme.typography.titleSmall)
+                        Text(report.text)
+                        report.usage?.let { Text(it.label(), style = MaterialTheme.typography.labelMedium) }
+                        report.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
                 }
             }
         }
     }
+
+    if (showApps) {
+        val catalog = apps + settings.apps.filterNot { it in installed }.map { AppChoice(it, label(it)) }
+        AppSelectionSheet(catalog, settings.apps, true, activity.packageName, { showApps = false }) { selected ->
+            settings = settings.copy(apps = selected, appContacts = settings.appContacts.filterKeys { it in selected })
+            showApps = false
+        }
+    }
+    if (showScopes) {
+        AppSelectionSheet(settings.apps.map { AppChoice(it, label(it)) }, emptySet(), false, activity.packageName,
+            { showScopes = false }) {
+            editingPackage = it.firstOrNull()
+            showScopes = false
+        }
+    }
+    editingPackage?.let { pkg ->
+        ContactRuleDialog(label(pkg), settings.appContacts[pkg], { editingPackage = null }) { rule ->
+            val values = settings.appContacts.toMutableMap()
+            if (rule == null) values.remove(pkg) else values[pkg] = rule
+            settings = settings.copy(appContacts = values)
+            editingPackage = null
+        }
+    }
+}
+
+private enum class ContactScope(val label: String) {
+    DEFAULT("跟随默认名单"), ALL("此 App 的所有发件人"), NAMED("只匹配下面的联系人")
+}
+
+@Composable
+private fun ContactRuleDialog(app: String, current: List<String>?, dismiss: () -> Unit,
+                              apply: (List<String>?) -> Unit) {
+    var choice by remember { mutableStateOf(when {
+        current == null -> ContactScope.DEFAULT
+        current.isEmpty() -> ContactScope.ALL
+        else -> ContactScope.NAMED
+    }) }
+    var draft by remember { mutableStateOf(current.orEmpty().joinToString("\n")) }
+    val names = contactNames(draft)
+    AlertDialog(onDismissRequest = dismiss, title = { Text("$app 的联系人") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ContactScope.entries.forEach { option ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(choice == option, role = Role.RadioButton, onClick = { choice = option }),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RadioButton(choice == option, onClick = null)
+                        Text(option.label)
+                    }
+                }
+                if (choice == ContactScope.NAMED) {
+                    OutlinedTextField(draft, { draft = it.take(3000) }, label = { Text("通知中的名字，每行一个") },
+                        modifier = Modifier.fillMaxWidth(), maxLines = 4)
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = choice != ContactScope.NAMED || names.isNotEmpty(), onClick = {
+                apply(when (choice) {
+                    ContactScope.DEFAULT -> null
+                    ContactScope.ALL -> emptyList()
+                    ContactScope.NAMED -> names
+                })
+            }) { Text("保存名单") }
+        }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
 }
 
 @Composable
@@ -129,20 +226,12 @@ private fun EditableNotification(item: IncomingMessage, settings: AutomationSett
             Text(item.title, style = MaterialTheme.typography.titleMedium)
             if (item.sender.isNotBlank()) Text(item.sender)
             OutlinedTextField(body, { body = it.take(3500) }, label = { Text("编辑要送给 AI 的正文") },
-                modifier = Modifier.fillMaxWidth(), maxLines = 6)
+                modifier = Modifier.fillMaxWidth(), maxLines = 5)
             Text(settings.textForModel(item.copy(body = body)), style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { vm.approveAutomation(item.id, body) }) { Text("提交给 AI") }
                 TextButton(onClick = { vm.discardAutomation(item.id) }) { Text("忽略") }
             }
         }
-    }
-}
-
-@Composable
-private fun AutomationSwitch(text: String, value: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, modifier = Modifier.weight(1f))
-        Switch(value, change)
     }
 }
