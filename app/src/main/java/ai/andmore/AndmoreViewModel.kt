@@ -427,7 +427,6 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             if ((!fromChat && state.value.busy) || screenJob?.isActive == true)
                 throw ControlFailure("busy", "请先结束当前对话或屏幕分析")
             requireAccessibility()
-            if (!phoneInteractive(context)) throw ControlFailure("locked", "请保持手机解锁并亮屏")
             locked = AutomationRuntime.execution.tryLock()
             if (!locked) throw ControlFailure("busy", "重要消息任务正在使用手机，请稍后重试")
             val original = configForTask()
@@ -445,11 +444,12 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 recordControlIssue(stage, reason).also { lastIssue = it }
             }
             controller = control
-            val taskId = activity.taskId
-            activity.launchControlTarget(target)
-            originTaskId = taskId
             val work = async(start = CoroutineStart.LAZY) {
                 withTimeoutOrNull(180_000) {
+                    if (!wakeForPhoneTask(context)) throw ControlFailure("locked", "未能唤醒手机，请亮屏解锁后重试")
+                    val taskId = activity.taskId
+                    activity.launchControlTarget(target)
+                    originTaskId = taskId
                     control.waitForTarget()
                     phone.update { it.copy(step = "正在检查 ${target.title}") }
                     runPhoneAgent(models, control.tools(), config, task) { label, result ->

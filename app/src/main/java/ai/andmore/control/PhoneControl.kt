@@ -8,6 +8,7 @@ import ai.andmore.automation.captureWindow
 import ai.andmore.automation.phoneInteractive
 import ai.andmore.automation.readAccessibilityStatus
 import ai.andmore.automation.visibleNodes
+import ai.andmore.automation.wakeForPhoneTask
 import ai.andmore.device.analyzePicture
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
@@ -118,6 +119,7 @@ internal class PhoneControl(
 
     private suspend fun readPage(timeout: Long = 9_000, launching: Boolean = false,
                                  before: Snapshot? = null, quickWait: Long = 0, expected: String = ""): Snapshot {
+        requireAwake()
         val started = SystemClock.elapsedRealtime()
         val ready = awaitPhonePage(timeout) {
             val sample = try { samplePage() } catch (e: ControlFailure) {
@@ -262,17 +264,23 @@ internal class PhoneControl(
 
     private fun result(data: JsonObject) = ToolResult("Android 无障碍", data, live = false, sensitive = true)
 
+    private suspend fun requireAwake() {
+        if (!wakeForPhoneTask(context)) throw ControlFailure("locked", "未能唤醒手机，请亮屏解锁后重试")
+    }
+
     private fun mobileTool(name: String, title: String, description: String, rules: JsonObject = obj("type" to "object"),
                            timeout: Long = 13_000, work: suspend (JsonObject) -> ToolResult): Tool =
         Tool(name, title, description, rules, setOf(Capability.ACCESSIBILITY), "Android 无障碍", timeout, serial = true) { args ->
             try {
                 if (loadTimedOut) throw ControlFailure("load_timeout", "目标页面在限时内未加载出可操作的控件")
+                if (name != "report_task_incomplete") requireAwake()
                 work(args)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val problem = issue((e as? ControlFailure)?.stage ?: name, serviceMessage(e))
-                result(obj("error_id" to problem.id, "fatal_phone" to (problem.stage == "load_timeout"))).copy(error = "${problem.reason}（Error ID ${problem.id}）")
+                result(obj("error_id" to problem.id, "fatal_phone" to (problem.stage == "load_timeout" || problem.stage == "locked")))
+                    .copy(error = "${problem.reason}（Error ID ${problem.id}）")
             }
         }
 
