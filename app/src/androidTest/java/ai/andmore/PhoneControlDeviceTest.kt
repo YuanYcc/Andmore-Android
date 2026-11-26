@@ -63,7 +63,7 @@ class PhoneControlDeviceTest {
         val action = tools.getValue("click_phone_node").run(obj("id" to row!!.int("id")))
         assertNull(action.error, action.error)
         val stale = tools.getValue("click_phone_node").run(obj("id" to row.int("id")))
-        assertEquals("inspect_required", issues.last().stage)
+        assertEquals("unknown_node", issues.last().stage)
         assertEquals(issues.last().id, stale.data.str("error_id"))
         withTimeout(20_000) {
             while (true) {

@@ -375,16 +375,17 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun failedPhoneResult(reason: String, issue: ControlIssue) = ToolResult("Android 无障碍",
-        obj("error_id" to issue.id, "device_task" to true),
+        obj("error_id" to issue.id, "device_task" to true,
+            "fatal_phone" to (issue.stage == "load_timeout" || issue.stage == "timeout")),
         error = "${reason.take(400)}（Error ID ${issue.id}）", sensitive = true, live = false)
 
     private suspend fun executePhoneTask(
         activity: MainActivity, target: ControlTarget, task: String, consent: PhoneConsent,
         provider: String, fromChat: Boolean, configForTask: suspend () -> ModelConfig
-    ): ToolResult = coroutineScope {
+    ): ToolResult = supervisorScope {
         if (phone.value.active) {
             val issue = recordControlIssue("busy", "另一个手机控制任务正在执行")
-            return@coroutineScope failedPhoneResult(issue.reason, issue)
+            return@supervisorScope failedPhoneResult(issue.reason, issue)
         }
         val id = java.util.UUID.randomUUID().toString()
         phoneRunId = id
@@ -395,6 +396,18 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         var notificationShown = false
         var lastIssue: ControlIssue? = null
         var explanation: String? = null
+        var launched = false
+        var controller: PhoneControl? = null
+        val memoryEnabled = state.value.preferences.memory
+        val experienceKey = if (memoryEnabled) phoneFingerprint(target.pkg + "\n" + task.trim()) else null
+        var learned: PhoneExperience? = null
+        suspend fun saveExperience(steps: List<LearnedPhoneStep>, timedOut: Boolean) {
+            val key = experienceKey ?: return
+            if (!state.value.preferences.memory || steps.isEmpty() && !timedOut) return
+            withContext(Dispatchers.IO) {
+                runCatching { store.savePhoneExperience(PhoneExperience(key, System.currentTimeMillis(), steps, timedOut)) }
+            }
+        }
         try {
             if ((!fromChat && state.value.busy) || screenJob?.isActive == true)
                 throw ControlFailure("busy", "请先结束当前对话或屏幕分析")
@@ -410,12 +423,17 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             })
             ControlNotifications.show(context, id, target.title)
             notificationShown = true
-            val control = PhoneControl(context, target, consent.allowSend, consent.allowVision, models, config) { stage, reason ->
+            learned = experienceKey?.let { key -> withContext(Dispatchers.IO) {
+                runCatching { store.phoneExperiences().firstOrNull { it.key == key } }.getOrNull()
+            } }
+            val control = PhoneControl(context, target, consent.allowSend, consent.allowVision, models, config, learned) { stage, reason ->
                 recordControlIssue(stage, reason).also { lastIssue = it }
             }
+            controller = control
             activity.launchControlTarget(target)
+            launched = true
             val work = async(start = CoroutineStart.LAZY) {
-                withTimeoutOrNull(245_000) {
+                withTimeoutOrNull(180_000) {
                     control.waitForTarget()
                     phone.update { it.copy(step = "正在检查 ${target.title}") }
                     runPhoneAgent(models, control.tools(), config, task) { label, result ->
@@ -440,6 +458,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 explanation = outcome.failure
                 throw ControlFailure("task_incomplete", "未确认目标应用已完成任务")
             }
+            saveExperience(control.learnedSteps(), timedOut = false)
             phone.update { it.copy(step = "已完成", answer = evidence, usage = meter.summary()) }
             ToolResult("Android 无障碍", obj("device_task" to true, "verified_result" to evidence, "app" to target.title),
                 sensitive = true, live = false)
@@ -448,10 +467,12 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         } catch (e: Exception) {
             val stage = (e as? ControlFailure)?.stage ?: "model_or_runtime"
+            if (controller?.loadTimedOut == true) saveExperience(learned?.steps.orEmpty(), timedOut = true)
             val issue = lastIssue.takeIf { stage == "task_incomplete" } ?: recordControlIssue(stage, serviceMessage(e))
             val reason = explanation?.trim()?.takeIf(String::isNotBlank) ?: issue.reason
             phone.update { it.copy(step = if (stage == "stopped") "已停止" else "任务未完成", answer = reason,
                 usage = meter.summary(), failure = incompleteLine(task), issue = issue) }
+            if (launched && stage != "stopped") runCatching { activity.returnFromPhoneControl() }
             failedPhoneResult(reason, issue)
         } finally {
             if (notificationShown) runCatching {
@@ -775,7 +796,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                         if (index >= 0) values[index] = progress else values.add(progress)
                         s.copy(runningTools = values.takeLast(22), cards = allCards.values.toList())
                     }
-                })
+                }, stopWhen = { result -> result.data.bool("fatal_phone") == true && !otherToolUsed })
                 // 网络回调提供的分片已经在主队列排队，合并后再保存。
                 yield()
                 if (token == sequence) {

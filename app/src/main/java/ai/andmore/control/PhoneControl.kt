@@ -22,7 +22,6 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,24 +49,25 @@ internal class PhoneControl(
     private val allowVision: Boolean,
     private val models: Models,
     private val model: ModelConfig,
+    private val learned: PhoneExperience? = null,
     private val issue: suspend (String, String) -> ControlIssue
 ) {
     private data class Window(val service: ConversationAccessibility, val root: AccessibilityNodeInfo,
                               val display: Int)
     private data class Ref(val node: AccessibilityNodeInfo, val label: String, val view: String?, val checked: Boolean?)
-    private data class Snapshot(val window: Int, val epoch: Long, val time: Long, val nodes: List<Ref>)
+    private data class Snapshot(val window: Int, val epoch: Long, val time: Long, val nodes: List<Ref>,
+                                val page: String, val appearance: String, val firstId: Int)
     private var latest: Snapshot? = null
-    var inspected: Boolean = false
+    private var nextId = 1
+    private val observed = mutableListOf<LearnedPhoneStep>()
+    var loadTimedOut = false
         private set
 
     suspend fun waitForTarget() {
-        repeat(72) {
-            val service = service()
-            if (service.rootInActiveWindow?.packageName?.toString() == target.pkg) return
-            delay(250)
-        }
-        throw ControlFailure("launch", "未能进入选定的应用窗口")
+        readPage(timeout = 18_000, launching = true)
     }
+
+    fun learnedSteps(): List<LearnedPhoneStep> = observed.distinctBy { it.page to it.node }.take(5)
 
     private fun service(): ConversationAccessibility {
         if (!phoneInteractive(context)) throw ControlFailure("locked", "请保持手机解锁并亮屏")
@@ -95,21 +95,78 @@ internal class PhoneControl(
     private fun sensitive(node: AccessibilityNodeInfo) = ControlPolicy.protectedField(label(node), node.isPassword) ||
         Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive
 
-    private fun inspect(): ToolResult {
+    private fun samplePage(): Snapshot? {
         val window = window()
         val visible = window.root.visibleNodes()
+        if (visible.any { node ->
+            (node.className?.toString() == "android.widget.ProgressBar" && node.rangeInfo == null) || loadingLabel.matches(label(node))
+        }) return null
         val refs = visible.asSequence().filter {
             it.isEnabled && !sensitive(it) && (label(it).isNotBlank() || it.isEditable || it.isScrollable)
         }.take(75).map { Ref(it, label(it), it.viewIdResourceName, checked(it)) }.toList()
-        latest = Snapshot(window.root.windowId, window.service.windowEpoch, SystemClock.elapsedRealtime(), refs)
-        inspected = true
-        return result(obj("app" to target.title, "nodes" to arr(refs.mapIndexed { i, ref ->
-            obj("id" to i + 1, "label" to ref.label, "editable" to ref.node.isEditable,
-                "scrollable" to ref.node.isScrollable,
-                "checked" to ref.checked, "selected" to ref.node.isSelected.takeIf { it },
-                "state" to ref.node.stateDescription?.toString()?.trim()?.take(140),
-                "clickable" to (clickableParent(ref.node) != null))
-        })))
+        if (refs.none { it.label.isNotBlank() || it.node.isEditable }) return null
+        val page = phoneFingerprint(refs.joinToString("\u001f") { nodeKey(it) })
+        val appearance = phoneFingerprint(refs.joinToString("\u001f") {
+            "${it.label}:${it.checked}:${it.node.isSelected}:${it.node.bounds()}"
+        })
+        return Snapshot(window.root.windowId, window.service.windowEpoch, SystemClock.elapsedRealtime(),
+            refs, page, appearance, nextId)
+    }
+
+    private fun nodeKey(ref: Ref) = phoneFingerprint((ref.view ?: "") + ":" +
+        if (ref.node.isEditable) "editable:" + ref.node.hintText?.toString().orEmpty() else ref.label)
+
+    private suspend fun readPage(timeout: Long = 9_000, launching: Boolean = false,
+                                 before: Snapshot? = null, quickWait: Long = 0, expected: String = ""): Snapshot {
+        val started = SystemClock.elapsedRealtime()
+        val ready = awaitPhonePage(timeout) {
+            val sample = try { samplePage() } catch (e: ControlFailure) {
+                if (e.stage == "window_unavailable" || launching && e.stage == "target_changed") null else throw e
+            }
+            sample?.takeIf { expected.isBlank() || it.nodes.any { row -> row.label.equals(expected, ignoreCase = true) } }
+                ?.takeIf { before == null || it.window != before.window || it.appearance != before.appearance ||
+                SystemClock.elapsedRealtime() - started >= quickWait }?.let { "${it.window}:${it.appearance}" to it }
+        }
+        if (ready == null) {
+            loadTimedOut = true
+            latest = null
+            throw ControlFailure("load_timeout", if (expected.isBlank()) "目标页面在限时内未加载出可操作的控件"
+                else "限时内未出现下一步需要的控件")
+        }
+        latest = ready
+        nextId += ready.nodes.size
+        return ready
+    }
+
+    private fun pageData(page: Snapshot): JsonObject {
+        val hint = learned?.steps?.firstNotNullOfOrNull { step ->
+            if (step.page != page.page) return@firstNotNullOfOrNull null
+            val index = page.nodes.indices.singleOrNull { nodeKey(page.nodes[it]) == step.node }
+                ?: return@firstNotNullOfOrNull null
+            obj("id" to page.firstId + index, "action" to step.action)
+        }
+        return obj("app" to target.title, "next_hint_from_local_experience" to hint,
+            "nodes" to arr(page.nodes.mapIndexed { i, ref ->
+                obj("id" to page.firstId + i, "label" to ref.label, "editable" to ref.node.isEditable,
+                    "scrollable" to ref.node.isScrollable, "checked" to ref.checked,
+                    "selected" to ref.node.isSelected.takeIf { it },
+                    "state" to ref.node.stateDescription?.toString()?.trim()?.take(140),
+                    "clickable" to (clickableParent(ref.node) != null))
+            }))
+    }
+
+    private suspend fun afterAction(before: Snapshot, action: String, id: Int? = null, expected: String = ""): ToolResult {
+        latest = null
+        val ref = id?.let { before.nodes.getOrNull(it - before.firstId) }
+        val key = ref?.let(::nodeKey)
+        val past = learned?.steps?.firstOrNull { it.page == before.page && it.node == key && it.action == action }
+        val start = SystemClock.elapsedRealtime()
+        val page = readPage(before = before, quickWait = preferredSettleMs(past, learned?.loadTimedOut == true), expected = expected)
+        if (key != null && observed.size < 20) {
+            observed += LearnedPhoneStep(before.page, key, action,
+                (SystemClock.elapsedRealtime() - start).coerceAtMost(9_000))
+        }
+        return result(obj("action" to action, "page" to pageData(page)))
     }
 
     private fun current(): Pair<Window, Snapshot> {
@@ -123,7 +180,7 @@ internal class PhoneControl(
     }
 
     private fun reference(id: Int, snapshot: Snapshot): AccessibilityNodeInfo {
-        val ref = snapshot.nodes.getOrNull(id - 1) ?: throw ControlFailure("unknown_node", "本次页面检查中没有该控件编号")
+        val ref = snapshot.nodes.getOrNull(id - snapshot.firstId) ?: throw ControlFailure("unknown_node", "本次页面检查中没有该控件编号")
         val node = ref.node
         if (!node.refresh() || !node.isEnabled || !node.isVisibleToUser || node.windowId != snapshot.window ||
             node.packageName?.toString() != target.pkg || node.viewIdResourceName != ref.view || label(node) != ref.label || sensitive(node))
@@ -206,15 +263,16 @@ internal class PhoneControl(
     private fun result(data: JsonObject) = ToolResult("Android 无障碍", data, live = false, sensitive = true)
 
     private fun mobileTool(name: String, title: String, description: String, rules: JsonObject = obj("type" to "object"),
-                           timeout: Long = 8_000, work: suspend (JsonObject) -> ToolResult): Tool =
+                           timeout: Long = 13_000, work: suspend (JsonObject) -> ToolResult): Tool =
         Tool(name, title, description, rules, setOf(Capability.ACCESSIBILITY), "Android 无障碍", timeout, serial = true) { args ->
             try {
+                if (loadTimedOut) throw ControlFailure("load_timeout", "目标页面在限时内未加载出可操作的控件")
                 work(args)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val problem = issue((e as? ControlFailure)?.stage ?: name, serviceMessage(e))
-                result(obj("error_id" to problem.id)).copy(error = "${problem.reason}（Error ID ${problem.id}）")
+                result(obj("error_id" to problem.id, "fatal_phone" to (problem.stage == "load_timeout"))).copy(error = "${problem.reason}（Error ID ${problem.id}）")
             }
         }
 
@@ -225,17 +283,17 @@ internal class PhoneControl(
         val id = obj("type" to "integer", "description" to "最近一次检查返回的控件编号")
         return listOf(
             mobileTool("inspect_phone", "检查应用页面", "读取选定应用当前窗口内可见控件。这是每次操作的前置步骤。") {
-                withContext(Dispatchers.Main.immediate) { inspect() }
+                withContext(Dispatchers.Main.immediate) { result(pageData(readPage())) }
             },
             mobileTool("click_phone_node", "点击应用控件", "点击最近一次检查给出的有标签控件，每次点击后重查页面。",
-                schema(obj("id" to id), "id")) { args ->
+                schema(obj("id" to id, "wait_for" to obj("type" to "string", "description" to
+                    "可选，点击后确实必须出现且已知的完整控件标签。推测或不确定时省略。")), "id")) { args ->
                 withContext(Dispatchers.Main.immediate) {
                     val (_, snapshot) = current()
                     val node = reference(args.int("id") ?: 0, snapshot)
                     latest = null
                     click(node)
-                    delay(350)
-                    result(obj("action" to "click", "next" to "重新检查页面核对结果"))
+                    afterAction(snapshot, "click", args.int("id"), args.str("wait_for").trim().take(160))
                 }
             },
             mobileTool("set_phone_toggle", "设置应用开关", "把支持读取状态的开关或复选框设置为所需状态。若已是该状态则保留。随后复查。",
@@ -247,8 +305,9 @@ internal class PhoneControl(
                     val before = checked(node) ?: throw ControlFailure("toggle", "系统未提供此控件的开关状态")
                     latest = null
                     if (before != wanted) click(node)
-                    delay(350)
-                    result(obj("action" to "toggle", "changed" to (before != wanted), "next" to "检查最新页面，核实开关状态"))
+                    val updated = if (before == wanted) result(obj("action" to "toggle", "page" to pageData(readPage())))
+                        else afterAction(snapshot, "toggle", args.int("id"))
+                    updated.copy(data = JsonObject(updated.data + ("changed" to kotlinx.serialization.json.JsonPrimitive(before != wanted))))
                 }
             },
             mobileTool("type_phone_text", "填写普通输入框", "向最近一次检查确认的普通输入框填写文字。",
@@ -258,8 +317,7 @@ internal class PhoneControl(
                     val node = reference(args.int("id") ?: 0, snapshot)
                     latest = null
                     enter(node, args.str("text"))
-                    delay(250)
-                    result(obj("action" to "type", "next" to "重新检查页面核对结果"))
+                    afterAction(snapshot, "type", args.int("id"))
                 }
             },
             mobileTool("scroll_phone", "滚动应用页面", "向上或向下滚动，优先调用控件的滚动接口，必要时执行系统手势。id 可省略。",
@@ -269,18 +327,16 @@ internal class PhoneControl(
                     val node = args.int("id")?.let { reference(it, snapshot) }
                     latest = null
                     scroll(window, node, args.str("direction"))
-                    delay(250)
-                    result(obj("action" to "scroll", "next" to "重新检查页面核对结果"))
+                    afterAction(snapshot, "scroll", args.int("id"))
                 }
             },
             mobileTool("back_phone", "应用内返回", "在已确认的目标前台窗口执行一次返回。") {
                 withContext(Dispatchers.Main.immediate) {
-                    val (window, _) = current()
+                    val (window, snapshot) = current()
                     latest = null
                     if (!window.service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
                         throw ControlFailure("back", "Android 未接受返回操作")
-                    delay(350)
-                    result(obj("action" to "back", "next" to "重新检查页面核对结果"))
+                    afterAction(snapshot, "back")
                 }
             },
             mobileTool("analyze_phone_window", "分析当前应用截图", "在 Android 14+ 且本次已授权时，把已核对窗口交给视觉模型。先检查页面。",
@@ -305,6 +361,7 @@ internal class PhoneControl(
     }
 
     private companion object {
+        val loadingLabel = Regex("""(?:加载中|正在加载|请稍候|loading|please wait)[.…。\s]*""", RegexOption.IGNORE_CASE)
         val mixedToggleState = Regex("mixed|indeterminate|半选|混合|部分选中", RegexOption.IGNORE_CASE)
     }
 }
