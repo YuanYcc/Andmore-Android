@@ -2,9 +2,11 @@ package ai.andmore.control
 
 import ai.andmore.agent.*
 import ai.andmore.automation.ConversationAccessibility
+import ai.andmore.automation.AccessibilityStatus
 import ai.andmore.automation.bounds
 import ai.andmore.automation.captureWindow
 import ai.andmore.automation.phoneInteractive
+import ai.andmore.automation.readAccessibilityStatus
 import ai.andmore.automation.visibleNodes
 import ai.andmore.device.analyzePicture
 import android.accessibilityservice.AccessibilityService
@@ -69,7 +71,9 @@ internal class PhoneControl(
 
     private fun service(): ConversationAccessibility {
         if (!phoneInteractive(context)) throw ControlFailure("locked", "请保持手机解锁并亮屏")
-        return ConversationAccessibility.attached ?: throw ControlFailure("accessibility_access", "请在系统设置中启用 Andmore 无障碍服务")
+        if (readAccessibilityStatus(context) == AccessibilityStatus.OFF)
+            throw ControlFailure("accessibility_disabled", "系统设置中的 Andmore 无障碍已关闭")
+        return ConversationAccessibility.attached ?: throw ControlFailure("accessibility_binding", "Android 尚未连接 Andmore 无障碍服务")
     }
 
     private fun window(expected: Int? = null): Window {

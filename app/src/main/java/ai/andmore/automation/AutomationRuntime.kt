@@ -26,12 +26,15 @@ internal object AutomationRuntime {
     val execution = Mutex()
     private val mutable = MutableStateFlow(AutomationState())
     val state = mutable.asStateFlow()
+    @Volatile private var initialized = false
     private val running = MutableStateFlow<Tier?>(null)
     val activeTier = running.asStateFlow()
 
     fun read(context: Context): AutomationState = synchronized(disk) {
-        AppServices.of(context).store.automation().also { mutable.value = it }
+        AppServices.of(context).store.automation().also { mutable.value = it; initialized = true }
     }
+
+    fun cachedSettings(): AutomationSettings? = if (initialized) mutable.value.settings else null
 
     fun update(context: Context, change: (AutomationState) -> AutomationState): AutomationState = synchronized(disk) {
         val store = AppServices.of(context).store
@@ -39,6 +42,7 @@ internal object AutomationRuntime {
         val next = change(current)
         if (next != current) store.saveAutomation(next)
         mutable.value = next
+        initialized = true
         next
     }
 
@@ -178,6 +182,7 @@ private suspend fun classify(context: Context) {
     val state = AutomationRuntime.read(context)
     val now = System.currentTimeMillis()
     val active = state.queue.filter { it.phase == MessagePhase.INBOX && it.receivedAt >= now - DAY &&
+        state.settings.accepts(it.pkg, it.sender) &&
         it.approveAt?.let { at -> at <= now } == true }
         .take(8)
     if (!state.settings.enabled || active.isEmpty()) return

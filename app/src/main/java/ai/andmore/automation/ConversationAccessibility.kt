@@ -5,6 +5,7 @@ import ai.andmore.agent.ServiceError
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityOptions
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
@@ -16,6 +17,8 @@ import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
@@ -23,20 +26,29 @@ import kotlin.coroutines.resume
 class ConversationAccessibility : AccessibilityService() {
     internal var windowEpoch = 0L
         private set
-    override fun onServiceConnected() { attached = this }
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        binding.value = this
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) windowEpoch++
     }
     override fun onInterrupt() = Unit
 
+    override fun onUnbind(intent: Intent): Boolean {
+        binding.compareAndSet(this, null)
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        if (attached === this) attached = null
+        binding.compareAndSet(this, null)
         super.onDestroy()
     }
 
     companion object {
-        @Volatile internal var attached: ConversationAccessibility? = null
-            private set
+        private val binding = MutableStateFlow<ConversationAccessibility?>(null)
+        internal val connections = binding.asStateFlow()
+        internal val attached get() = binding.value
     }
 }
 

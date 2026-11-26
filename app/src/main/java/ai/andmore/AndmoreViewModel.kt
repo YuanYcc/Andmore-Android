@@ -52,7 +52,7 @@ data class UiState(
     val locationAllowed: Boolean = false,
     val notificationsAllowed: Boolean = false,
     val automationNotificationAccess: Boolean = false,
-    val automationScreenAccess: Boolean = false,
+    val accessibility: AccessibilityStatus = AccessibilityStatus.OFF,
     val screenAnswer: String = "",
     val screenError: String? = null,
     val chatGptIdentities: List<ChatGptIdentity> = emptyList(),
@@ -124,6 +124,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private var turnProvider: String? = null
     private var screenProvider: String? = null
     private var phoneProvider: String? = null
+    private var lastAccessibility: AccessibilityStatus? = null
     private var sequence = 0
     private var imageSequence = 0
 
@@ -159,6 +160,10 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             issues.update { (it + entries).distinctBy(ControlIssue::id).sortedByDescending(ControlIssue::timestamp).take(20) }
         }
         viewModelScope.launch {
+            merge(watchAccessibilitySettings(context), ConversationAccessibility.connections.map { Unit })
+                .conflate().collect { refreshAccessibility() }
+        }
+        viewModelScope.launch {
             withContext(Dispatchers.IO) { chatGptAccounts }.identities.collect { entries -> mutable.update { it.copy(chatGptIdentities = entries) } }
         }
         viewModelScope.launch {
@@ -181,8 +186,32 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         val notices = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         mutable.update { it.copy(locationAllowed = location, notificationsAllowed = notices,
-            automationNotificationAccess = MessageNotifications.accessGranted(context),
-            automationScreenAccess = ConversationAccessibility.attached != null) }
+            automationNotificationAccess = MessageNotifications.accessGranted(context)) }
+        refreshAccessibility()
+    }
+
+    private fun refreshAccessibility() {
+        val access = readAccessibilityStatus(context)
+        val previous = lastAccessibility
+        lastAccessibility = access
+        mutable.update { it.copy(accessibility = access) }
+        if (previous != null && previous != AccessibilityStatus.OFF && access == AccessibilityStatus.OFF)
+            viewModelScope.launch { recordControlIssue("accessibility_disabled", "系统设置中的 Andmore 无障碍已关闭") }
+    }
+
+    private suspend fun requireAccessibility() {
+        val initial = readAccessibilityStatus(context)
+        val access = if (initial == AccessibilityStatus.CONNECTING) {
+            withTimeoutOrNull(9_000) {
+                state.map { it.accessibility }.first { it == AccessibilityStatus.READY || readAccessibilityStatus(context) == AccessibilityStatus.OFF }
+                readAccessibilityStatus(context)
+            } ?: readAccessibilityStatus(context)
+        } else initial
+        when (access) {
+            AccessibilityStatus.READY -> Unit
+            AccessibilityStatus.OFF -> throw ControlFailure("accessibility_disabled", "系统设置中的 Andmore 无障碍已关闭")
+            AccessibilityStatus.CONNECTING -> throw ControlFailure("accessibility_binding", "系统开关已开启，Android 尚未连接 Andmore 无障碍服务")
+        }
     }
 
     fun recoverAutomation() {
@@ -197,7 +226,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             notice("启用前请设置至少一个 App、Luna 模型和任务说明")
             return
         }
-        if (settings.enabled && settings.sendReplies && settings.namedContacts().isEmpty()) {
+        if (settings.enabled && settings.sendReplies && !settings.canReplyToNamedContacts()) {
             notice("自动发送需要设置明确的联系人名单")
             return
         }
@@ -267,6 +296,31 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
 
     internal suspend fun availableControlTargets() = withContext(Dispatchers.IO) { controlTargets(context) }
 
+    internal suspend fun runLocalControlCheck(): ControlIssue? {
+        var locked = false
+        var toolIssue: ControlIssue? = null
+        return try {
+            if (phone.value.active) throw ControlFailure("busy", "请先停止当前手机控制任务")
+            requireAccessibility()
+            locked = AutomationRuntime.execution.tryLock()
+            if (!locked) throw ControlFailure("busy", "已有自动任务在使用手机，请稍后重试")
+            val target = ControlTarget("Andmore 自检", android.content.ComponentName(context, MainActivity::class.java))
+            val control = PhoneControl(context, target, false, false, models, ModelConfig("", "", "", "")) { stage, reason ->
+                recordControlIssue(stage, reason).also { toolIssue = it }
+            }
+            control.waitForTarget()
+            val tools = control.tools().associateBy { it.name }
+            verifyPhoneControls { name, args -> tools.getValue(name).run(args) }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toolIssue ?: recordControlIssue((e as? ControlFailure)?.stage ?: "self_check", serviceMessage(e))
+        } finally {
+            if (locked) AutomationRuntime.execution.unlock()
+        }
+    }
+
     private suspend fun recordControlIssue(stage: String, reason: String): ControlIssue {
         val issue = ControlIssue.create(stage, reason.take(220))
         issues.update { (listOf(issue) + it).take(20) }
@@ -294,8 +348,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 if (selected.busy || screenJob?.isActive == true) throw ControlFailure("busy", "请先结束当前对话或屏幕分析")
                 if (!selected.modelReady) throw ControlFailure("model_config", missingModel(selected))
-                if (ConversationAccessibility.attached == null)
-                    throw ControlFailure("accessibility_access", "请先启用 Andmore 无障碍服务")
+                requireAccessibility()
                 if (!phoneInteractive(context)) throw ControlFailure("locked", "请保持手机解锁并亮屏")
                 locked = AutomationRuntime.execution.tryLock()
                 if (!locked) throw ControlFailure("busy", "重要消息任务正在使用手机，请稍后重试")
