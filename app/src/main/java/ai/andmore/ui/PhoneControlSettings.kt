@@ -3,6 +3,7 @@ package ai.andmore.ui
 import ai.andmore.AndmoreViewModel
 import ai.andmore.MainActivity
 import ai.andmore.UiState
+import ai.andmore.control.ControlIssue
 import ai.andmore.control.ControlTarget
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -74,24 +75,15 @@ internal fun PhoneControlSettings(ui: UiState, vm: AndmoreViewModel, activity: M
 
     if (state.step.isNotBlank()) {
         Text(state.step, style = MaterialTheme.typography.titleMedium)
+        state.issue?.let { IssueCard(it, activity) }
         if (state.answer.isNotBlank()) Text(state.answer)
         state.usage?.let { Text(it.label(), style = MaterialTheme.typography.labelMedium) }
     }
 
-    if (issues.isNotEmpty()) {
+    val recent = issues.filter { it.id != state.issue?.id }
+    if (recent.isNotEmpty()) {
         Text("本机诊断记录", style = MaterialTheme.typography.titleMedium)
-        issues.take(5).forEach { issue ->
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Error ID ${issue.id}", style = MaterialTheme.typography.titleSmall)
-                    Text(issue.reason, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = {
-                        activity.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("Error ID", issue.id))
-                    }) { Text("复制 Error ID") }
-                }
-            }
-        }
+        recent.take(5).forEach { IssueCard(it, activity) }
     }
     state.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
@@ -111,6 +103,20 @@ internal fun PhoneControlSettings(ui: UiState, vm: AndmoreViewModel, activity: M
                 allowVision = false
             }) { Text("确认并开始") } },
             dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun IssueCard(issue: ControlIssue, activity: MainActivity) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Error ID ${issue.id}", style = MaterialTheme.typography.titleSmall)
+            Text(issue.reason, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = {
+                activity.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("Error ID", issue.id))
+            }) { Text("复制 Error ID") }
+        }
     }
 }
 

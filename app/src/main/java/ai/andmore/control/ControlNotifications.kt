@@ -42,6 +42,13 @@ internal object ControlNotifications {
     fun clear(context: Context) {
         context.getSystemService(NotificationManager::class.java).cancel(notificationId)
     }
+
+    fun complete(context: Context, problem: ControlIssue?) {
+        val title = if (problem == null) "手机控制已完成" else "手机控制遇到问题"
+        val message = problem?.let { "Error ID ${it.id}" } ?: "点此查看结果"
+        context.getSystemService(NotificationManager::class.java).notify(notificationId,
+            builder(context, title, message).setAutoCancel(true).build())
+    }
 }
 
 class PhoneStopReceiver : BroadcastReceiver() {

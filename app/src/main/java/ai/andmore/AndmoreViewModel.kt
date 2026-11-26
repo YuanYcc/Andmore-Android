@@ -30,7 +30,8 @@ data class PhoneControlStatus(
     val step: String = "",
     val answer: String = "",
     val usage: UsageSummary? = null,
-    val failure: String? = null
+    val failure: String? = null,
+    val issue: ControlIssue? = null
 )
 data class UiState(
     val loaded: Boolean = false,
@@ -287,6 +288,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             val start = System.currentTimeMillis()
             var locked = false
             var observer: Job? = null
+            var notificationShown = false
             var declaredFailure = false
             var lastStepFailed = false
             try {
@@ -298,6 +300,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 locked = AutomationRuntime.execution.tryLock()
                 if (!locked) throw ControlFailure("busy", "重要消息任务正在使用手机，请稍后重试")
                 ControlNotifications.show(context, id, target.title)
+                notificationShown = true
                 observer = launch {
                     ControlNotifications.stop.first { it == id }
                     stopPhoneControl()
@@ -337,10 +340,13 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 val existing = issues.value.firstOrNull { it.timestamp >= start }.takeIf { step == "task_incomplete" }
                 val error = existing ?: recordControlIssue(step, serviceMessage(e))
                 phone.update { it.copy(step = "任务未完成", answer = answer.toString().take(8000).ifBlank { error.reason },
-                    usage = meter.summary(), failure = incompleteLine(task)) }
+                    usage = meter.summary(), failure = incompleteLine(task), issue = error) }
             } finally {
                 observer?.cancel()
-                runCatching { ControlNotifications.clear(context) }
+                if (notificationShown) runCatching {
+                    if (phone.value.step == "已停止") ControlNotifications.clear(context)
+                    else ControlNotifications.complete(context, phone.value.issue)
+                }
                 if (locked) {
                     AutomationRuntime.execution.unlock()
                     withContext(NonCancellable + Dispatchers.IO) { runCatching { AutomationRuntime.approvals(context) } }
