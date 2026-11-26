@@ -5,6 +5,7 @@ import ai.andmore.agent.*
 import ai.andmore.auth.CHATGPT_API
 import ai.andmore.auth.CHATGPT_NAME
 import ai.andmore.auth.CHATGPT_PROFILE
+import ai.andmore.control.ControlNotifications
 import android.content.Context
 import androidx.work.*
 import kotlinx.coroutines.Dispatchers
@@ -249,12 +250,19 @@ private suspend fun runTask(context: Context, id: String) {
         return
     }
     if (!settings.accepts(item.pkg, item.sender)) { AutomationRuntime.discard(context, id); return }
-    // 锁屏期间只保留任务。用户解锁或打开本应用时恢复。
-    if ((settings.openConversation || settings.replyAllowed(item)) && !phoneInteractive(context)) return
-
     AutomationRuntime.setTier(item.tier)
     val meter = UsageMeter()
     try {
+        // 先做通知初筛。只有需要操作手机的已授权任务才尝试亮屏。
+        if (settings.openConversation || settings.replyAllowed(item)) {
+            if (!wakeForPhoneTask(context)) {
+                ControlNotifications.notifyUnlock(context)
+                return
+            }
+            val current = AutomationRuntime.read(context)
+            if (current.settings != settings || item !in current.queue) return
+            ControlNotifications.clearUnlockNotice(context)
+        }
         val model = automationModel(context, settings, item.tier, meter)
         val message = settings.textForModel(item)
         val needsBody = settings.includeBody && item.body.isBlank() && !item.edited
@@ -286,7 +294,10 @@ private suspend fun runTask(context: Context, id: String) {
         val reply = response.str("reply").trim().take(450)
         if (response.bool("incomplete") != false) throw ServiceError(summary)
         if (reply.isNotBlank() && allowed) {
-            if (!phoneInteractive(context)) throw ServiceError("手机已锁定，请在解锁后核对消息")
+            if (!wakeForPhoneTask(context)) {
+                ControlNotifications.notifyUnlock(context)
+                return
+            }
             if (checkpoint(context, item, settings, replying = true)?.id != latest?.id)
                 throw ServiceError("同一会话有更晚的新消息，请核对后再发")
             val target = latest ?: item

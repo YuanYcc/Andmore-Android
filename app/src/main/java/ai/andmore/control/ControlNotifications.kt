@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 internal object ControlNotifications {
     private const val channel = "phone_control"
     private const val notificationId = 4024
+    private const val unlockId = 4025
     const val runId = "ai.andmore.control.RUN_ID"
     val stop = MutableStateFlow<String?>(null)
 
@@ -48,6 +49,18 @@ internal object ControlNotifications {
         val message = problem?.let { "点此返回 Andmore AI · Error ID ${it.id}" } ?: "点此返回 Andmore AI"
         context.getSystemService(NotificationManager::class.java).notify(notificationId,
             builder(context, title, message).setAutoCancel(true).build())
+    }
+
+    fun notifyUnlock(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(channel, "手机控制", NotificationManager.IMPORTANCE_LOW))
+        if (!manager.areNotificationsEnabled()) return
+        manager.notify(unlockId, builder(context, "Andmore AI 有待继续的任务", "请解锁手机，或点此返回 Andmore AI")
+            .setAutoCancel(true).build())
+    }
+
+    fun clearUnlockNotice(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(unlockId)
     }
 }
 
