@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PhoneExperienceTest {
     @Test fun waitsForTwoMatchingReadySamplesAndStopsQuickly() = runTest {
         var attempt = 0
