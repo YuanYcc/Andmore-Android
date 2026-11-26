@@ -1,14 +1,20 @@
 package ai.andmore
 
+import ai.andmore.agent.*
 import ai.andmore.automation.AccessibilityStatus
 import ai.andmore.automation.readAccessibilityStatus
+import ai.andmore.control.ControlIssue
+import ai.andmore.control.ControlTarget
+import ai.andmore.control.PhoneControl
 import ai.andmore.control.checkButton
 import ai.andmore.control.checkedMessage
 import ai.andmore.control.checkText
 import android.app.AlertDialog
 import android.app.UiAutomation
+import android.content.ComponentName
 import android.os.ParcelFileDescriptor
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -62,6 +68,7 @@ class AccessibilityFlowDeviceTest {
                 lateinit var marker: TextView
                 lateinit var owner: AndmoreViewModel
                 lateinit var dialog: AlertDialog
+                lateinit var checkboxes: List<CheckBox>
                 scenario.onActivity { activity ->
                     val fixture = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
                     marker = TextView(activity).apply { text = "待验证" }
@@ -76,6 +83,13 @@ class AccessibilityFlowDeviceTest {
                     fixture.addView(button)
                     fixture.addView(marker)
                     fixture.addView(input)
+                    checkboxes = listOf("微信", "哔哩哔哩", "高德地图").map { name ->
+                        CheckBox(activity).apply {
+                            text = name
+                            isChecked = name == "哔哩哔哩"
+                            fixture.addView(this)
+                        }
+                    }
                     dialog = AlertDialog.Builder(activity).setTitle("Andmore 自检").setView(fixture).show()
                     input.clearFocus()
                     button.requestFocus()
@@ -86,6 +100,34 @@ class AccessibilityFlowDeviceTest {
                 scenario.onActivity {
                     assertEquals(checkedMessage, marker.text.toString())
                     assertEquals(checkText, input.text.toString())
+                }
+                val model = object : Models {
+                    override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>): ModelSession =
+                        error("设备回归测试只使用本机无障碍")
+                }
+                val target = ControlTarget("测试窗口", ComponentName(context, MainActivity::class.java))
+                val control = PhoneControl(context, target, false, false, model, ModelConfig("", "", "", "")) { stage, reason ->
+                    ControlIssue.create(stage, reason)
+                }
+                val tools = control.tools().associateBy { it.name }
+                runBlocking {
+                    for (name in listOf("微信", "哔哩哔哩", "高德地图")) {
+                        val inspect = tools.getValue("inspect_phone").run(obj())
+                        assertNull(inspect.error, inspect.error)
+                        val match = inspect.data["nodes"].items().map { it.fields() }.single { it.str("label") == name }
+                        assertEquals(name == "哔哩哔哩", match.bool("checked"))
+                        val change = tools.getValue("set_phone_toggle").run(obj("id" to match.int("id"), "checked" to true))
+                        assertNull(change.error, change.error)
+                        assertEquals(name != "哔哩哔哩", change.data.bool("changed"))
+                    }
+                    val inspected = tools.getValue("inspect_phone").run(obj())
+                    val verified = inspected.data["nodes"].items().map { it.fields() }
+                    assertEquals(3, verified.count { it.str("label") in listOf("微信", "哔哩哔哩", "高德地图") && it.bool("checked") == true })
+                    val finish = tools.getValue("finish_phone_task").run(obj("evidence" to "三个测试选项均已勾选"))
+                    assertEquals("三个测试选项均已勾选", finish.data.str("phone_evidence"))
+                }
+                scenario.onActivity {
+                    assertTrue(checkboxes.all { it.isChecked })
                     dialog.dismiss()
                 }
             }

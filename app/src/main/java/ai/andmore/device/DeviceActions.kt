@@ -2,6 +2,8 @@ package ai.andmore.device
 
 import ai.andmore.agent.Picture
 import ai.andmore.agent.ServiceError
+import ai.andmore.agent.ModelConfig
+import ai.andmore.agent.ToolResult
 
 interface DeviceActions {
     suspend fun location(): Position
@@ -9,6 +11,8 @@ interface DeviceActions {
     suspend fun shareToWeChat(text: String): String = throw ServiceError("当前设备无法打开微信分享")
     suspend fun readUserDocument(): UserDocument = throw ServiceError("当前设备无法选择文件")
     suspend fun openVpnSettings(): String = throw ServiceError("当前设备无法打开 VPN 设置")
+    suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig): ToolResult =
+        throw ServiceError("当前设备没有连接手机控制入口")
     suspend fun open(url: String, destination: Destination? = null, launcher: Boolean = false): String
 }
 

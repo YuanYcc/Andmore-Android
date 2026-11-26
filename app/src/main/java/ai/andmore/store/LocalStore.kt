@@ -26,7 +26,8 @@ data class Turn(
     val text: String,
     val cards: List<ResultCard> = emptyList(),
     val usage: UsageSummary? = null,
-    val failure: String? = null
+    val failure: String? = null,
+    val errorId: String? = null
 )
 
 @Serializable

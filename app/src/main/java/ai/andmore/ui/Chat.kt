@@ -10,6 +10,9 @@ import ai.andmore.agent.serviceMessage
 import ai.andmore.device.AppLinks
 import ai.andmore.device.ProjectionState
 import ai.andmore.store.Turn
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -64,7 +68,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
     var settings by rememberSaveable { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     var mapCard by remember { mutableStateOf<ResultCard?>(null) }
-    var draft by rememberSaveable(state.conversation.id) { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
     val localView = LocalView.current
     val systemDark = isSystemInDarkTheme()
     val openLink = remember(activity) { { url: String -> activity.openFromUser(url) } }
@@ -127,7 +131,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                         }
                         Composer(draft, { draft = it }, state, projection, {
                             pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }, { vm.attach(null) }, { sheet = "screen" }, vm::setPrivate, {
+                        }, { vm.attach(null) }, { sheet = "screen" }, vm::toggleTemporary, {
                             if (!state.modelReady) settings = "models"
                             else {
                                 vm.send(draft, activity)
@@ -185,7 +189,30 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                 confirmButton = { Button(onClick = { request.answer(true) }) { Text("打开") } },
                 dismissButton = { TextButton(onClick = { request.answer(false) }) { Text("取消") } })
         }
+        state.phonePrompt?.let { request -> key(request) { ChatPhoneConsent(request) } }
     }
+}
+
+@Composable
+private fun ChatPhoneConsent(request: PhoneControlConfirmation) {
+    var allowSend by remember { mutableStateOf(false) }
+    var allowVision by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = { request.answer(null) },
+        title = { Text("操作 ${request.app}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text(request.pkg, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                Text(request.goal)
+                Text("保持手机解锁。该 App 当前页面的可见控件会交给模型。可以从通知栏随时停止。",
+                    style = MaterialTheme.typography.bodySmall)
+                PanelToggle("授权发送消息或提交内容", allowSend) { allowSend = it }
+                if (Build.VERSION.SDK_INT >= 34) {
+                    PanelToggle("授权必要时分析窗口截图", allowVision) { allowVision = it }
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { request.answer(PhoneConsent(allowSend, allowVision)) }) { Text("确认执行") } },
+        dismissButton = { TextButton(onClick = { request.answer(null) }) { Text("取消") } })
 }
 
 @Composable
@@ -327,8 +354,9 @@ private fun Composer(draft: String, change: (String) -> Unit, state: UiState, pr
                     Icon(if (projection.active) Icons.AutoMirrored.Outlined.StopScreenShare else Icons.Outlined.ScreenshotMonitor,
                         "屏幕共享", tint = if (projection.active) c.error else c.onSurface)
                 }
-                IconButton(onClick = privacy, enabled = !state.privateMode) {
-                    Icon(Icons.Outlined.Lock, if (state.privateMode) "临时对话已开启" else "设为临时对话",
+                IconButton(onClick = privacy, enabled = !state.busy) {
+                    Icon(if (state.privateMode) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                        if (state.privateMode) "关闭临时对话" else "开启临时对话",
                         tint = if (state.privateMode) c.primary else c.onSurfaceVariant)
                 }
                 Spacer(Modifier.weight(1f))
@@ -441,6 +469,12 @@ private fun TurnBubble(turn: Turn, open: (String) -> Unit, preview: (ResultCard)
         if (turn.cards.isNotEmpty()) Cards(turn.cards, open, preview)
         turn.usage?.let { Text(it.label(), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        turn.errorId?.let { id ->
+            val context = LocalContext.current
+            TextButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Error ID", id))
+            }) { Text("复制 Error ID $id") }
+        }
         turn.failure?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
     }
 }
