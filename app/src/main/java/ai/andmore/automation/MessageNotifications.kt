@@ -235,12 +235,13 @@ class MessageNotifications : NotificationListenerService() {
                                 val target = component(app)
                                 // 普通重连在系统认为组件仍启用时可能直接返回。先解除旧连接，
                                 // 再立即重连，系统通知读取授权由 Android 原样保留。
-                                if (reset && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                                    val requested = runCatching { requestUnbind(target) }.isSuccess
-                                    RunDiagnostics.record(app, if (requested) "通知监听 已请求解除旧绑定" else "通知监听 解除旧绑定请求失败")
-                                }
+                                val resetRequested = if (reset && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+                                    runCatching { requestUnbind(target) }.isSuccess else null
                                 val requested = accessGranted(app) &&
                                     runCatching { requestRebind(target) }.isSuccess
+                                resetRequested?.let {
+                                    RunDiagnostics.record(app, if (it) "通知监听 已请求解除旧绑定" else "通知监听 解除旧绑定请求失败")
+                                }
                                 RunDiagnostics.record(app, "通知监听 第 $attempt 次重连请求 ${if (requested) "已提交系统" else "失败"}")
                             }
                         },
