@@ -210,7 +210,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         lastAccessibility = access
         mutable.update { it.copy(accessibility = access) }
         if (previous != null && previous != AccessibilityStatus.OFF && access == AccessibilityStatus.OFF)
-            viewModelScope.launch { recordControlIssue("accessibility_disabled", "系统设置中的 Andmore 无障碍已关闭") }
+            viewModelScope.launch { recordControlIssue("accessibility_disabled", withContext(Dispatchers.IO) { accessibilityOffReason(context) }) }
     }
 
     private suspend fun requireAccessibility() {
@@ -228,7 +228,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         refreshAccessibility()
         when (access) {
             AccessibilityStatus.READY -> Unit
-            AccessibilityStatus.OFF -> throw ControlFailure("accessibility_disabled", "系统设置中的 Andmore 无障碍已关闭")
+            AccessibilityStatus.OFF -> throw ControlFailure("accessibility_disabled", withContext(Dispatchers.IO) { accessibilityOffReason(context) })
             AccessibilityStatus.CONNECTING -> throw ControlFailure("accessibility_binding", "系统开关已开启，Android 尚未连接 Andmore 无障碍服务")
         }
     }
