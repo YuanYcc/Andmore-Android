@@ -8,6 +8,8 @@ import ai.andmore.auth.ModelChoice
 import ai.andmore.agent.serviceMessage
 import ai.andmore.store.Memory
 import ai.andmore.store.Profile
+import ai.andmore.tools.SearchProvider
+import ai.andmore.tools.searchAddress
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -293,6 +295,11 @@ private fun PluginSettings(state: UiState, vm: AndmoreViewModel, activity: MainA
     Text("服务插件", style = MaterialTheme.typography.headlineMedium)
     Text("服务密钥保存在本机。开启查询前请核对服务配额与计费设置。",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val selectedSearch = state.preferences.searchProvider
+    fun searchConfigured(provider: SearchProvider) =
+        provider.keyId in state.configured && state.preferences.searchAddress(provider).isNotBlank()
+    val searchReady = searchConfigured(selectedSearch) ||
+        state.preferences.searchFallback && searchConfigured(selectedSearch.other)
     plugins.forEach { plugin ->
         val enabled = plugin.id !in state.preferences.disabled
         val status = if (!enabled) "已关闭" else when (plugin.id) {
@@ -302,7 +309,12 @@ private fun PluginSettings(state: UiState, vm: AndmoreViewModel, activity: MainA
             }
             "steam" -> if ("steam" in state.configured && state.preferences.steamId.matches(Regex("[0-9]{17}")))
                 "商店可用 · 已关联游戏库" else "商店可用 · 游戏库未关联"
-            "bilibili" -> if ("brave" in state.configured && "web" !in state.preferences.disabled) "视频索引 · 直播跳转" else "平台跳转 · 未配置搜索索引"
+            "web" -> "${selectedSearch.label} · ${when {
+                searchConfigured(selectedSearch) -> "已配置"
+                searchReady -> "备用供应商已配置"
+                else -> "未配置"
+            }}"
+            "bilibili" -> if (searchReady && "web" !in state.preferences.disabled) "视频索引 · 直播跳转" else "平台跳转 · 未配置搜索索引"
             "food" -> "地图与屏幕分析"
             else -> if (plugin.keys.all { it.first in state.configured }) "已配置" else "未配置"
         }
@@ -328,20 +340,65 @@ private fun PluginSettings(state: UiState, vm: AndmoreViewModel, activity: MainA
                     }
                 }
                 if (plugin.id == "steam") SteamSettings(state, vm, activity)
-                if (plugin.id == "web") {
-                    var url by rememberSaveable { mutableStateOf(state.preferences.searchBase) }
-                    OutlinedTextField(url, { url = it }, label = { Text("Brave 兼容搜索地址") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    TextButton(onClick = {
-                        runCatching { Http.endpoint(url.trim()) }.onSuccess {
-                            vm.updatePreferences { it.copy(searchBase = url.trim()) }; vm.notice("已保存搜索地址")
-                        }.onFailure { vm.notice(serviceMessage(it)) }
-                    }) { Text("保存搜索地址") }
-                }
-                plugin.keys.forEach { (id, label) -> key(id) { SecretField(id, label, id in state.configured, vm) } }
+                if (plugin.id == "web") SearchSettings(state, vm)
+                else plugin.keys.forEach { (id, label) -> key(id) { SecretField(id, label, id in state.configured, vm) } }
             }
         }
     }
+}
+
+@Composable
+private fun SearchSettings(state: UiState, vm: AndmoreViewModel) {
+    val prefs = state.preferences
+    Text("主搜索供应商", style = MaterialTheme.typography.titleSmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SearchProvider.entries.forEach { provider ->
+            FilterChip(prefs.searchProvider == provider,
+                { vm.updatePreferences { it.copy(searchProvider = provider) } }, { Text(provider.label) })
+        }
+    }
+    ToggleRow("搜索失败时自动切换", "主查询失败时，将同一搜索词发给已配置的备用供应商。",
+        prefs.searchFallback) { enabled -> vm.updatePreferences { it.copy(searchFallback = enabled) } }
+    SearchProvider.entries.forEach { provider ->
+        key(provider) { SearchProviderSettings(provider, state, vm) }
+    }
+}
+
+@Composable
+private fun SearchProviderSettings(provider: SearchProvider, state: UiState, vm: AndmoreViewModel) {
+    val saved = state.preferences.searchAddress(provider)
+    var address by rememberSaveable(saved) { mutableStateOf(saved) }
+    var testing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val hasKey = provider.keyId in state.configured
+    HorizontalDivider()
+    Text(provider.label, style = MaterialTheme.typography.titleSmall)
+    OutlinedTextField(address, { address = it }, label = { Text("HTTPS 搜索 API 地址") },
+        placeholder = { Text(provider.defaultAddress) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TextButton(enabled = address.trim() != saved, onClick = {
+            runCatching { Http.endpoint(address.trim()) }.onSuccess {
+                vm.updatePreferences {
+                    if (provider == SearchProvider.BRAVE) it.copy(searchBase = address.trim())
+                    else it.copy(parallelSearchBase = address.trim())
+                }
+                vm.notice("已保存 ${provider.label} 地址")
+            }.onFailure { vm.notice(serviceMessage(it)) }
+        }) { Text("保存地址") }
+        TextButton(enabled = !testing && hasKey && address.trim() == saved, onClick = {
+            scope.launch {
+                testing = true
+                try {
+                    serviceAttempt { vm.testSearchProvider(provider) }
+                        .onSuccess { vm.notice(it) }
+                        .onFailure { vm.notice("${provider.label} · ${serviceMessage(it)}") }
+                } finally {
+                    testing = false
+                }
+            }
+        }) { Text(if (testing) "测试中…" else "测试连接") }
+    }
+    SecretField(provider.keyId, "${provider.label} API Key", hasKey, vm)
 }
 
 @Composable

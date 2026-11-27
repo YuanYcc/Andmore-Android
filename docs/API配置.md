@@ -39,10 +39,13 @@ ChatGPT 账号、模型配置和 API Key 存入同一个由 Android Keystore 保
 | YouTube | 启用 YouTube Data API v3 的 Key | 视频与直播搜索。可用频道 ID 或 @handle 查询 |
 | Twitch | Client ID 与对应的 app 或 user OAuth access token | 使用 Twitch 开发者注册的应用获取 token。应用无需填写 Client Secret。token 到期后到设置替换 |
 | Brave Search | Brave Search API Key 与验证过的 HTTPS 查询端点 | 默认 `https://api.search.brave.com/res/v1/web/search`，自定义地址需接受 `X-Subscription-Token` 并返回 Brave JSON |
-| 哔哩哔哩、美团 | 哔哩哔哩网页索引选用 Brave，附近生活服务选用地图 | 同时提供对应网站的直接入口。没有开放服务凭据时仍能使用外部跳转 |
-| 微信 | 公开文章索引选用 Brave，分享需安装微信 | 当前版本通过 Android 分享界面交接；私人会话的通知访问在「自动任务」单独授权 |
+| Parallel AI | 独立的 Parallel API Key 与 HTTPS Search API 端点 | 默认 `https://api.parallel.ai/v1/search`，使用 `x-api-key` 请求头和官方 v1 JSON 请求 |
+| 哔哩哔哩、美团 | 哔哩哔哩网页索引使用当前搜索供应商，附近生活服务选用地图 | 同时提供对应网站的直接入口。没有开放服务凭据时仍能使用外部跳转 |
+| 微信 | 公开文章索引使用当前搜索供应商，分享需安装微信 | 当前版本通过 Android 分享界面交接；私人会话的通知访问在「自动任务」单独授权 |
 | 抖音 | 开放平台访问令牌，含 `video.search` 授权，关键词按平台规则登记 | 服务拒绝或无令牌时，提供官方搜索入口和原因 |
 | Gmail | 有 `https://www.googleapis.com/auth/gmail.readonly` 权限的用户 OAuth 访问令牌 | 填写短期访问令牌。到期后手动替换。进行只读搜索，最多读取 5 封邮件的主题、发件人、时间和服务返回的摘要 |
+
+在「设置 → 插件 → Web Search」选择主供应商，分别保存两家的 HTTPS 地址和密钥。点击供应商旁的「测试连接」会直接向它发起一笔搜索，显示结果数量或错误。启用自动切换时，主供应商缺配置、超时、请求失败或返回无效格式会用已配置的另一家重试，查询词也会发给它。有效的零结果直接返回。旧版已有的 Brave 地址和密钥会沿用。 [Parallel Search API](https://docs.parallel.ai/search/search-quickstart)
 
 [Google Places](https://developers.google.com/maps/documentation/places/web-service/text-search) · [Google Maps Static](https://developers.google.com/maps/documentation/maps-static/start) · [高德 Web 服务](https://lbs.amap.com/api/webservice/summary/) · [Steam Web API](https://partner.steamgames.com/doc/webapi/IPlayerService) · [YouTube Search](https://developers.google.com/youtube/v3/docs/search/list) · [Twitch API](https://dev.twitch.tv/docs/api/get-started/) · [Brave Web Search](https://api-dashboard.search.brave.com/api-reference/web/search/get)
 

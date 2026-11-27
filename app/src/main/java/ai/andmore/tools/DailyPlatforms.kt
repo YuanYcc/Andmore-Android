@@ -35,10 +35,11 @@ internal class DailyPlatforms(private val http: Http, private val web: WebSearch
 
     suspend fun wechatArticles(query: String): ToolResult {
         requireQuery(query)
-        val cards = web.search("site:mp.weixin.qq.com $query").filter {
+        val results = web.search(query, scope = "mp.weixin.qq.com")
+        val cards = results.cards.filter {
             shareUrl(it.url, setOf("mp.weixin.qq.com")) != null
-        }.map { it.copy(source = "微信公众号 · Brave 索引") }
-        return ToolResult("微信公众号公开网页索引", obj("query" to query), cards)
+        }.map { it.copy(source = "微信公众号 · ${it.source} 索引") }
+        return ToolResult("微信公众号公开网页索引 · ${results.provider.label}", results.metadata(query), cards)
     }
 
     suspend fun gmail(query: String, token: String): ToolResult = coroutineScope {

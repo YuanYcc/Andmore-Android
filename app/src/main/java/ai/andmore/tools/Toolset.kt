@@ -15,6 +15,10 @@ import kotlinx.serialization.json.JsonPrimitive
 
 data class ServiceConfig(val preferences: Preferences, val secrets: Map<String, String>) {
     fun secret(id: String) = secrets[id].orEmpty()
+
+    fun searchConnection(provider: SearchProvider) = SearchConnection(
+        provider, secret(provider.keyId), preferences.searchAddress(provider)
+    )
 }
 
 private fun prop(description: String, type: String = "string", vararg choices: String) =
@@ -28,7 +32,9 @@ class Toolset(
     private val models: Models, http: Http, private val phoneRequest: String = ""
 ) {
     private val prefs = config.preferences
-    private val web = WebSearch(http, config.secret("brave").takeUnless { "web" in prefs.disabled }.orEmpty(), prefs.searchBase)
+    private val web = WebSearch(http,
+        config.searchConnection(prefs.searchProvider).let { if ("web" in prefs.disabled) it.copy(key = "") else it },
+        config.searchConnection(prefs.searchProvider.other).takeIf { prefs.searchFallback && "web" !in prefs.disabled })
     private val media = Media(http, config.secret("youtube"), config.secret("twitch_id"), config.secret("twitch_token"), web, prefs.disabled)
     private val platforms = DailyPlatforms(http, web)
     private val steam = Steam(http, prefs.country)
@@ -180,10 +186,11 @@ class Toolset(
             },
             Tool("web_search", "搜索公开网页", "联网查询新闻、攻略、公开资料与产品信息，保留原始来源链接。",
                 schema("query" to prop("搜索词"), "freshness" to prop("时间范围：日、周、月、年", "string", "pd", "pw", "pm", "py"),
-                    required = listOf("query")), internet, "Brave Search") {
+                    required = listOf("query")), internet, "网页搜索") {
                 enabled("web", "Web Search")
-                val docs = web.search(it.str("query"), it.str("freshness").ifBlank { null })
-                ToolResult("Brave Search", obj("query" to it.str("query")), docs)
+                val query = it.str("query")
+                val results = web.search(query, it.str("freshness").ifBlank { null })
+                ToolResult(results.provider.label, results.metadata(query), results.cards)
             },
             Tool("search_douyin_videos", "搜索抖音视频", "用已授权的抖音关键词 API 搜索，未配置时返回平台入口。",
                 schema("query" to prop("已注册的抖音搜索关键词"), required = listOf("query")), internet, "抖音开放平台") {
