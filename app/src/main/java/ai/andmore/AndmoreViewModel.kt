@@ -98,7 +98,7 @@ internal fun UiState.historyWith(conversation: Conversation): List<Conversation>
     val saved = conversation.copy(turns = conversation.turns.map { turn ->
         if (!turn.historyProtected) turn else turn.copy(
             text = if (turn.role == "user") "敏感输入已省略" else "敏感结果已省略",
-            cards = emptyList(), failure = null
+            cards = emptyList(), failure = null, historyProtected = false
         )
     })
     return listOf(saved) + history.filterNot { it.id == saved.id }
@@ -788,7 +788,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         var explicitlyIncomplete: String? = null
         var deviceResult: ToolResult? = null
         var otherToolUsed = false
-        var protectReply = protectedInput
+        val priorTurns = previous.conversation.turns.takeLast(18).dropWhile { it.role != "user" }
+        // 后续回复可能复述仍在当前模型上下文里的敏感正文。
+        var protectReply = protectedInput || priorTurns.any { it.historyProtected }
         turnProvider = previous.profile.provider
         turnJob = viewModelScope.launch {
             try {
@@ -797,10 +799,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
                 val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http, phoneRequest = input)
                 val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
-                    if (prefs.recall && !previous.privateMode && !protectedInput)
+                    if (prefs.recall && !previous.privateMode && !protectReply)
                         recall(input, previous.history, previous.conversation.id) else emptyList() else emptyList()
-                val messages = previous.conversation.turns.takeLast(18).dropWhile { it.role != "user" }
-                    .map { Message(it.role, it.text) } + Message("user", input, attachment)
+                val messages = priorTurns.map { Message(it.role, it.text) } + Message("user", input, attachment)
                 Agent(toolset.tools(), models).reply(config, messages, memory, { fragment ->
                     ui.post {
                         if (token == sequence) {
@@ -815,7 +816,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                         explicitlyIncomplete = result.data.str("task")
                     if (result?.error != null) failures[label] = result.error
                     else if (result != null) failures.remove(label)
-                    if (label in privateTools || result?.sensitive == true && label !in historyReceiptTools)
+                    if (label in sensitiveHistoryTools || result?.sensitive == true && label !in historyReceiptTools)
                         protectReply = true
                     result?.cards.orEmpty().take(18).forEach { card ->
                         val key = "${card.kind}:${card.url}:${card.title}"
@@ -970,7 +971,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         val historyReceiptTools = setOf("保存 TXT 文件", "移动共享文件")
-        val privateTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "列出共享文件", "读取共享文本", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
+        val sensitiveHistoryTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "列出共享文件", "读取共享文本", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
             "分析已授权画面", "查询附近生活服务", "读取已关联游戏库", "读取商家详情")
     }
 }
