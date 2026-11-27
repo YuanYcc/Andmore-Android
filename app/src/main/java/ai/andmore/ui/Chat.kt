@@ -2,7 +2,6 @@ package ai.andmore.ui
 
 import ai.andmore.*
 import ai.andmore.auth.CHATGPT_PROFILE
-import ai.andmore.automation.AutomationReport
 import ai.andmore.agent.Kind
 import ai.andmore.agent.ResultCard
 import ai.andmore.agent.serviceAttempt
@@ -62,9 +61,6 @@ private val medium = RoundedCornerShape(19.dp)
 @Composable
 fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val automation by vm.automation.collectAsStateWithLifecycle()
-    val latestAutomation = automation.reports.firstOrNull()?.takeIf { it.timestamp >= state.conversation.updated ||
-        state.conversation.turns.isEmpty() }
     val projection by vm.projection.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -105,7 +101,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                         if (projection.active || state.screenAnswer.isNotBlank() || state.screenError != null)
                             ScreenStatus(state, projection, { sheet = "screen" }, { vm.stopScreen(activity) })
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            if (state.conversation.turns.isEmpty() && latestAutomation == null) {
+                            if (state.conversation.turns.isEmpty()) {
                                 Welcome(
                                     ready = state.modelReady,
                                     starter = { draft = it },
@@ -128,7 +124,7 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
                                     chatGptBusy = state.chatGptBusy,
                                     cancelSignIn = vm::cancelChatGptSignIn
                                 )
-                            } else ConversationPane(state, openLink, vm::dismissError, latestAutomation) { mapCard = it }
+                            } else ConversationPane(state, openLink, vm::dismissError) { mapCard = it }
                         }
                         Composer(draft, { draft = it }, state, projection, {
                             pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -145,8 +141,9 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
         }
         when (sheet) {
             "history" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
-                HistorySheet(state, vm) { sheet = null; draft = "" }
+                HistorySheet(state, vm, { sheet = "automation_history" }) { sheet = null; draft = "" }
             }
+            "automation_history" -> AutomationConversationSheet(vm) { sheet = null }
             "models" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
                 Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, bottom = 25.dp)) {
                     Text("切换模型", style = MaterialTheme.typography.titleLarge)
@@ -422,10 +419,10 @@ private fun ScreenSheet(state: UiState, projection: ProjectionState, activity: M
 
 @Composable
 private fun ConversationPane(state: UiState, open: (String) -> Unit, dismiss: () -> Unit,
-                             automation: AutomationReport?, preview: (ResultCard) -> Unit) {
+                             preview: (ResultCard) -> Unit) {
     val position = rememberLazyListState()
     val atBottom = !position.canScrollForward
-    LaunchedEffect(state.conversation.turns.size, state.streaming.length, state.runningTools.size, state.cards.size, automation?.id) {
+    LaunchedEffect(state.conversation.turns.size, state.streaming.length, state.runningTools.size, state.cards.size) {
         if (atBottom || state.streaming.length == 1 || state.conversation.turns.lastOrNull()?.role == "user") {
             val last = position.layoutInfo.totalItemsCount - 1
             if (last >= 0) position.scrollToItem(last)
@@ -447,10 +444,6 @@ private fun ConversationPane(state: UiState, open: (String) -> Unit, dismiss: ()
                 Text(state.error, Modifier.weight(1f).padding(vertical = 9.dp), color = MaterialTheme.colorScheme.onErrorContainer)
                 IconButton(onClick = dismiss) { Icon(Icons.Outlined.Close, "关闭提示") }
             }
-        }
-        if (!state.busy && automation != null) item("automation") {
-            TurnBubble(Turn(role = "assistant", text = "自动任务 · ${automation.title}\n\n${automation.text}",
-                usage = automation.usage, failure = automation.failure), open, preview)
         }
         item("bottom") { Spacer(Modifier.height(4.dp)) }
     }
@@ -577,7 +570,7 @@ private fun ResultTile(card: ResultCard, open: (String) -> Unit, map: () -> Unit
 }
 
 @Composable
-private fun HistorySheet(state: UiState, vm: AndmoreViewModel, dismiss: () -> Unit) {
+private fun HistorySheet(state: UiState, vm: AndmoreViewModel, openAutomation: () -> Unit, dismiss: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf("") }
     var delete by remember { mutableStateOf<String?>(null) }
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
@@ -587,6 +580,7 @@ private fun HistorySheet(state: UiState, vm: AndmoreViewModel, dismiss: () -> Un
             Text("对话历史", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = { vm.newChat(); dismiss() }) { Text("新建对话") }
         }
+        PanelLink("自动任务对话", "查看重要消息处理记录", onClick = openAutomation)
         OutlinedTextField(filter, { filter = it }, label = { Text("搜索对话") }, singleLine = true,
             modifier = Modifier.fillMaxWidth(), leadingIcon = { Icon(Icons.Outlined.Search, null) })
         Spacer(Modifier.height(8.dp))

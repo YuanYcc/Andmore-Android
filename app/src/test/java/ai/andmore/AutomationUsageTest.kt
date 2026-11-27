@@ -9,6 +9,24 @@ class AutomationUsageTest {
     private val message = IncomingMessage("notice", "android-key", "com.tencent.mm", "小林", "订单 ABC，晚上九点见", 1)
 
     @Test
+    fun countdownUsesPendingDeadlineAndTraceSurvivesSerialization() {
+        val state = AutomationState(
+            settings = AutomationSettings(enabled = true, apps = setOf(message.pkg), review = false),
+            queue = listOf(message.copy(approveAt = 61_000L)))
+        assertEquals(60L, state.secondsUntilTriage(1_000L))
+        assertEquals(1L, state.secondsUntilTriage(60_001L))
+        assertEquals(0L, state.secondsUntilTriage(61_001L))
+        assertNull(state.copy(queue = emptyList()).secondsUntilTriage(1_000L))
+        val traced = (1..101).fold(state) { current, index ->
+            current.withTrace(AutomationTrace("状态", "第 $index 条", timestamp = index.toLong()))
+        }
+        val restored = json.decodeFromString<AutomationState>(json.encodeToString(AutomationState.serializer(), traced))
+        assertEquals(100, restored.traces.size)
+        assertEquals("第 101 条", restored.traces.first().text)
+        assertFalse(restored.traces.any { it.text.contains(message.body) })
+    }
+
+    @Test
     fun automaticMessagesShareTheBatchDeadlineAndUseNewIntervalForNextBatch() {
         val old = json.decodeFromString<AutomationSettings>("""{"review":false}""")
         val start = 60_000L

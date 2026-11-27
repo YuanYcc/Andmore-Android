@@ -3,6 +3,7 @@ package ai.andmore.automation
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.NotificationChannel
 import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.BroadcastReceiver
@@ -21,9 +22,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 class MessageNotifications : NotificationListenerService() {
     private val tasks = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -40,6 +44,7 @@ class MessageNotifications : NotificationListenerService() {
         listener = this
         connected.value = true
         RunDiagnostics.record(this, "通知监听 已连接")
+        tasks.launch { AutomationRuntime.note(applicationContext, "系统已连接通知监听", "连接") }
         timer?.cancel()
         timer = tasks.launch {
             AutomationRuntime.state.map { state ->
@@ -49,7 +54,7 @@ class MessageNotifications : NotificationListenerService() {
                     if (pending != null) {
                         delay((pending.second - System.currentTimeMillis()).coerceAtLeast(0))
                         // 在监听服务保持连接时补充一次触发，WorkManager 仍负责持久化恢复。
-                        tasks.launch { serviceAttemptLocal { AutomationRuntime.runInbox(applicationContext) } }
+                        tasks.launch { serviceAttemptLocal { AutomationRuntime.runInbox(applicationContext, "通知监听计时") } }
                     }
                 }
         }
@@ -68,21 +73,34 @@ class MessageNotifications : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val pkg = sbn.packageName
-        if (pkg == packageName || AutomationRuntime.cachedSettings()?.acceptsApp(pkg) == false) return
+        if (pkg == packageName) {
+            probe.get()?.takeIf { sbn.tag == it.tag }?.delivered?.complete(Unit)
+            return
+        }
+        val cached = AutomationRuntime.cachedSettings()
+        if (cached != null && pkg !in cached.apps && pkg != "com.tencent.mm") return
         tasks.launch {
             serviceAttemptLocal {
                 val context = applicationContext
                 val config = AutomationRuntime.cachedSettings() ?: AutomationRuntime.read(context).settings
-                if (!config.acceptsApp(pkg)) return@serviceAttemptLocal
+                if (pkg !in config.apps && pkg != "com.tencent.mm") return@serviceAttemptLocal
+                val app = platformNames[pkg] ?: pkg
+                AutomationRuntime.note(context, "Android 已交付 $app 通知", "接收")
+                if (!config.acceptsApp(pkg)) {
+                    AutomationRuntime.note(context, if (config.enabled) "$app 未加入来源名单" else "重要消息任务尚未启用", "筛选")
+                    return@serviceAttemptLocal
+                }
                 val summary = isSummary(sbn)
                 if (sbn.isOngoing || summary && (pkg != "com.tencent.mm" ||
                         runCatching { activeNotifications.orEmpty() }.getOrDefault(emptyArray())
-                            .any { it.groupKey == sbn.groupKey && !isSummary(it) && !it.isOngoing }))
+                            .any { it.groupKey == sbn.groupKey && !isSummary(it) && !it.isOngoing })) {
+                    AutomationRuntime.note(context, "$app 的通知是常驻或重复汇总通知", "筛选")
                     return@serviceAttemptLocal
+                }
                 val item = parse(sbn, null, allowSummary = summary)
                 if (item == null || !config.accepts(pkg, item.sender)) {
                     AutomationRuntime.note(context, if (item == null) "收到通知，但没有可识别的消息字段"
-                        else "收到通知，但发件人未匹配初筛名单")
+                        else "收到通知，但发件人未匹配初筛名单", "筛选")
                     return@serviceAttemptLocal
                 }
                 val label = runCatching {
@@ -119,6 +137,38 @@ class MessageNotifications : NotificationListenerService() {
         @Volatile private var listener: MessageNotifications? = null
         private val connected = MutableStateFlow(false)
         internal val connections = connected.asStateFlow()
+
+        private data class Probe(val tag: String, val delivered: CompletableDeferred<Unit>)
+        private val probe = AtomicReference<Probe?>()
+
+        internal suspend fun runProbe(context: Context): String = withContext(Dispatchers.IO) {
+            if (!accessGranted(context)) throw ai.andmore.agent.ServiceError("系统尚未允许 Andmore 读取通知")
+            recoverBinding(context)
+            if (withTimeoutOrNull(5_000) { connections.first { it } } != true)
+                throw ai.andmore.agent.ServiceError("通知读取已授权，Android 尚未连接监听服务")
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (!manager.areNotificationsEnabled())
+                throw ai.andmore.agent.ServiceError("请先允许 Andmore 发送通知，再进行本机自检")
+            val sample = Probe("andmore.probe.${UUID.randomUUID()}", CompletableDeferred())
+            if (!probe.compareAndSet(null, sample)) throw ai.andmore.agent.ServiceError("通知自检正在运行")
+            try {
+                val channel = "automation_probe"
+                manager.createNotificationChannel(NotificationChannel(channel, "通知监听自检", NotificationManager.IMPORTANCE_DEFAULT))
+                manager.notify(sample.tag, 1, NotificationCompat.Builder(context, channel)
+                    .setSmallIcon(ai.andmore.R.drawable.ic_andmore).setContentTitle("Andmore 通知监听自检")
+                    .setContentText("验证 Android 通知回调").setOnlyAlertOnce(true).build())
+                withTimeoutOrNull(5_000) { sample.delivered.await() }
+                    ?: throw ai.andmore.agent.ServiceError("服务已连接，但没有收到系统投递的测试通知")
+                val visible = runCatching {
+                    listener?.activeNotifications.orEmpty().count { it.packageName == "com.tencent.mm" }
+                }.getOrNull()
+                "本机通知回调通过" + (visible?.let { "，当前状态栏有 $it 条微信通知" } ?: "")
+            } finally {
+                probe.compareAndSet(sample, null)
+                sample.delivered.cancel()
+                manager.cancel(sample.tag, 1)
+            }
+        }
 
         internal fun recoverBinding(context: Context) {
             if (listener == null && accessGranted(context))
