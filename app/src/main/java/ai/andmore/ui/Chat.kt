@@ -595,7 +595,12 @@ private fun HistorySheet(state: UiState, vm: AndmoreViewModel, dismiss: () -> Un
             Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn {
             items(entries, key = { it.id }) { saved ->
-                ListItem(headlineContent = { Text(saved.title, maxLines = 2) },
+                val date = remember(saved.updated) {
+                    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                        .format(java.util.Date(saved.updated))
+                }
+                ListItem(headlineContent = { Text(saved.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text(date) },
                     leadingContent = { Icon(Icons.Outlined.ChatBubbleOutline, null) },
                     trailingContent = {
                         Row {

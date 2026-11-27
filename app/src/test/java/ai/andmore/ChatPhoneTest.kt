@@ -143,6 +143,22 @@ class ChatPhoneTest {
     }
 
     @Test
+    fun generatedTitleCannotReplaceManualRenameOrBringBackDeletedConversation() {
+        val saved = Conversation(turns = listOf(Turn(role = "user", text = "请帮我写一个 TXT")))
+        val state = UiState(conversation = saved, history = listOf(saved))
+        assertEquals("未命名对话", saved.title)
+
+        val generated = state.withHistoryTitle(saved.id, "创建测试文本", onlyIfUnnamed = true)
+        assertEquals("创建测试文本", generated.history.single().title)
+        val renamed = generated.withHistoryTitle(saved.id, "手机文件测试", onlyIfUnnamed = false)
+        assertEquals("手机文件测试", renamed.conversation.title)
+        assertEquals("手机文件测试", renamed.history.single().title)
+        assertSame(renamed, renamed.withHistoryTitle(saved.id, "迟到摘要", onlyIfUnnamed = true))
+        val deleted = renamed.copy(history = emptyList())
+        assertSame(deleted, deleted.withHistoryTitle(saved.id, "迟到摘要", onlyIfUnnamed = true))
+    }
+
+    @Test
     fun temporaryModeCanCloseWithoutPersistingItsPreviousMessages() {
         val public = Conversation(turns = listOf(Turn(role = "user", text = "已保存的普通对话")))
         val entered = UiState(conversation = public, history = listOf(public)).switchTemporary()
