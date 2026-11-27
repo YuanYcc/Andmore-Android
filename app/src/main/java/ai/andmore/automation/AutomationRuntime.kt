@@ -16,7 +16,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
-private const val BATCH_DELAY = 5 * 60_000L
 private const val DAY = 24 * 60 * 60_000L
 private const val TAG = "andmore.automation"
 private const val INBOX = "andmore.inbox"
@@ -66,9 +65,9 @@ internal object AutomationRuntime {
             if (!state.settings.accepts(item.pkg, item.sender) || item.id in state.seen) state
             else {
                 accepted = true
-                val pending = item.copy(approveAt = if (state.settings.review) null else now + BATCH_DELAY)
                 // 到期记录不重复处理。最多保留最近一百条待办与有限去重记录。
                 val updated = state.queue.filter { it.receivedAt >= now - DAY }
+                val pending = item.copy(approveAt = state.settings.inboxDeadline(now, updated))
                 val retained = if (updated.size < 100) updated + pending else updated
                 val lost = if (updated.size < 100) state.reports else
                     (listOf(AutomationReport(item.id, item.title, "待处理消息队列已满", now, failed = true)) + state.reports).take(20)
@@ -100,8 +99,10 @@ internal object AutomationRuntime {
         state.queue.filter { it.phase != MessagePhase.INBOX }.forEach { enqueueTask(context, it) }
     }
 
-    fun approvals(context: Context, tail: Boolean = false, minimumDelay: Long = 0) =
-        kickInbox(context, read(context), tail, minimumDelay)
+    fun approvals(context: Context, tail: Boolean = false, waitForTask: Boolean = false) {
+        val state = read(context)
+        kickInbox(context, state, tail, if (waitForTask) state.settings.triageIntervalMillis else 0)
+    }
 
     private fun kickInbox(context: Context, state: AutomationState, tail: Boolean = false, minimumDelay: Long = 0) {
         val now = System.currentTimeMillis()
@@ -149,7 +150,7 @@ class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (!AutomationRuntime.execution.tryLock()) {
             // 当前任务仍在运行，本轮不读取消息也不发起模型请求。
-            AutomationRuntime.approvals(applicationContext, tail = true, minimumDelay = BATCH_DELAY)
+            AutomationRuntime.approvals(applicationContext, tail = true, waitForTask = true)
             return@withContext Result.success()
         }
         try {

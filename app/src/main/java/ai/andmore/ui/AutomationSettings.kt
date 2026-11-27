@@ -9,6 +9,7 @@ import ai.andmore.auth.CHATGPT_PROFILE
 import ai.andmore.automation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material3.*
@@ -17,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -26,6 +28,8 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     val state by vm.automation.collectAsStateWithLifecycle()
     val active by vm.automationTier.collectAsStateWithLifecycle()
     var settings by remember(state.settings) { mutableStateOf(state.settings) }
+    var triageMinutes by remember(state.settings) { mutableStateOf(state.settings.triageIntervalMinutes.toString()) }
+    val validTriageMinutes = triageMinutes.toIntOrNull()?.let { it in triageIntervalRange } == true
     val scope = rememberCoroutineScope()
     var apps by remember { mutableStateOf<List<AppChoice>>(emptyList()) }
     var showApps by rememberSaveable { mutableStateOf(false) }
@@ -72,6 +76,16 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
 
     ControlSection("提交与执行") {
         PanelToggle("先编辑或确认，再提交给 AI", settings.review) { settings = settings.copy(review = it) }
+        OutlinedTextField(triageMinutes, { raw ->
+            triageMinutes = raw.filter(Char::isDigit).take(4)
+            triageMinutes.toIntOrNull()?.takeIf { it in triageIntervalRange }?.let {
+                settings = settings.copy(triageIntervalMinutes = it)
+            }
+        }, label = { Text("自动初筛间隔（分钟）") },
+            supportingText = { Text(if (validTriageMinutes) "关闭逐条确认后，下一批通知按此间隔合并初筛"
+                else "请输入 1 到 1439 分钟") },
+            isError = !validTriageMinutes, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
         OutlinedTextField(settings.instruction, { settings = settings.copy(instruction = it.take(1000)) },
             label = { Text("识别重要消息后执行的任务") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
         PanelLink(if (showPrivacy) "收起消息字段与动作" else "消息字段与动作",
@@ -125,7 +139,7 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
             apiCheck?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }
     }
-    Button(onClick = { vm.saveAutomation(settings) }, enabled = settings != state.settings,
+    Button(onClick = { vm.saveAutomation(settings) }, enabled = validTriageMinutes && settings != state.settings,
         modifier = Modifier.fillMaxWidth().heightIn(min = 49.dp)) { Text("保存初筛与自动任务") }
 
     val inbox = state.queue.filter { it.phase == MessagePhase.INBOX }
