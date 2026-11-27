@@ -132,9 +132,8 @@ class MessageNotifications : NotificationListenerService() {
                     return@serviceAttemptLocal
                 }
                 val item = parse(sbn, null, allowSummary = summary)
-                if (item == null || !config.accepts(pkg, item.sender)) {
-                    AutomationRuntime.note(context, if (item == null) "收到通知，但没有可识别的消息字段"
-                        else "收到通知，但发件人未匹配初筛名单", "筛选")
+                if (item == null) {
+                    AutomationRuntime.note(context, "收到通知，但没有可识别的消息字段", "筛选")
                     return@serviceAttemptLocal
                 }
                 val label = runCatching {

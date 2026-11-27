@@ -53,7 +53,7 @@ class AutomationUsageTest {
     @Test
     fun countdownUsesPendingDeadlineAndTraceSurvivesSerialization() {
         val state = AutomationState(
-            settings = AutomationSettings(enabled = true, apps = setOf(message.pkg), review = false),
+            settings = AutomationSettings(enabled = true, apps = setOf(message.pkg)),
             queue = listOf(message.copy(approveAt = 61_000L)))
         assertEquals(60L, state.secondsUntilTriage(1_000L))
         assertEquals(1L, state.secondsUntilTriage(60_001L))
@@ -70,7 +70,7 @@ class AutomationUsageTest {
 
     @Test
     fun automaticMessagesShareTheBatchDeadlineAndUseNewIntervalForNextBatch() {
-        val old = json.decodeFromString<AutomationSettings>("""{"review":false}""")
+        val old = json.decodeFromString<AutomationSettings>("""{"review":true}""")
         val start = 60_000L
         val deadline = start + 5 * 60_000L
         assertEquals(deadline, old.inboxDeadline(start, emptyList()))
@@ -78,24 +78,27 @@ class AutomationUsageTest {
         val custom = old.copy(triageIntervalMinutes = 10)
         assertEquals(deadline, custom.inboxDeadline(start + 60_000, pending))
         assertEquals(deadline + 10 * 60_000L, custom.inboxDeadline(deadline, pending))
-        assertNull(custom.copy(review = true).inboxDeadline(start, pending))
-        assertEquals(start + 10 * 60_000L, custom.inboxDeadline(start, pending.map { it.copy(edited = true) }))
+        assertEquals(deadline, custom.inboxDeadline(start + 60_000, pending.map { it.copy(edited = true) }))
     }
 
     @Test
-    fun automaticModeSchedulesAlreadyQueuedMessagesWithoutReschedulingManualApprovals() {
-        val settings = AutomationSettings(enabled = true, apps = setOf(message.pkg), review = true, triageIntervalMinutes = 1)
+    fun upgradesOldConfirmationQueueAndSchedulesUnlistedSenderAutomatically() {
+        val settings = json.decodeFromString<AutomationSettings>(
+            """{"enabled":true,"apps":["com.tencent.mm"],"contacts":"小林","review":true,"triageIntervalMinutes":1}"""
+        )
         val time = 1_000L
-        val waiting = message.copy(receivedAt = time)
-        val approved = message.copy(id = "approved", receivedAt = time, edited = true, approveAt = time + 5)
-        val state = AutomationState(settings, queue = listOf(waiting, approved))
-        val automatic = state.withSettings(settings.copy(review = false), time)
-        assertEquals(time + 60_000L, automatic.queue.first().approveAt)
-        assertEquals(approved, automatic.nextInboxMessage(time))
-        val manual = automatic.withSettings(settings, time)
-        assertNull(manual.queue.first().approveAt)
-        assertEquals(approved, manual.nextInboxMessage(time))
-        assertNull(manual.withSettings(settings.copy(enabled = false), time).nextInboxDeadline(time))
+        val waiting = message.copy(receivedAt = time, sender = "新联系人")
+        val alreadyScheduled = message.copy(id = "existing", receivedAt = time, edited = true, approveAt = time + 5)
+        val expired = message.copy(id = "expired", receivedAt = time - notificationRetentionMs - 1)
+        val state = AutomationState(settings, queue = listOf(waiting, alreadyScheduled, expired))
+        val scheduled = state.schedulePendingInbox(time)
+        assertEquals(time + 5, scheduled.queue.first().approveAt)
+        assertEquals(alreadyScheduled, scheduled.queue[1])
+        assertNull(scheduled.queue.last().approveAt)
+        assertTrue(settings.acceptsApp(waiting.pkg))
+        assertFalse(settings.matchesNamedContact(waiting))
+        assertFalse(settings.copy(sendReplies = true).replyAllowed(waiting))
+        assertNull(scheduled.withSettings(settings.copy(enabled = false), time).nextInboxDeadline(time))
     }
 
     @Test
