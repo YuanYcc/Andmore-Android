@@ -580,6 +580,8 @@ private fun ResultTile(card: ResultCard, open: (String) -> Unit, map: () -> Unit
 private fun HistorySheet(state: UiState, vm: AndmoreViewModel, dismiss: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf("") }
     var delete by remember { mutableStateOf<String?>(null) }
+    var renaming by rememberSaveable { mutableStateOf<String?>(null) }
+    var name by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp).heightIn(max = 560.dp).padding(bottom = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("对话历史", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -588,17 +590,37 @@ private fun HistorySheet(state: UiState, vm: AndmoreViewModel, dismiss: () -> Un
         OutlinedTextField(filter, { filter = it }, label = { Text("搜索对话") }, singleLine = true,
             modifier = Modifier.fillMaxWidth(), leadingIcon = { Icon(Icons.Outlined.Search, null) })
         Spacer(Modifier.height(8.dp))
-        val entries = state.history.filter { e -> filter.isBlank() || e.turns.any { it.text.contains(filter, true) } }
+        val entries = state.history.filter { e -> filter.isBlank() || e.title.contains(filter, true) || e.turns.any { it.text.contains(filter, true) } }
         if (entries.isEmpty()) Text(if (filter.isBlank()) "还没有保存的对话" else "没有匹配的对话",
             Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn {
             items(entries, key = { it.id }) { saved ->
                 ListItem(headlineContent = { Text(saved.title, maxLines = 2) },
                     leadingContent = { Icon(Icons.Outlined.ChatBubbleOutline, null) },
-                    trailingContent = { IconButton(onClick = { delete = saved.id }) { Icon(Icons.Outlined.DeleteOutline, "删除对话") } },
+                    trailingContent = {
+                        Row {
+                            IconButton(onClick = { name = saved.savedTitle; renaming = saved.id }) {
+                                Icon(Icons.Outlined.Edit, "重命名对话")
+                            }
+                            IconButton(onClick = { delete = saved.id }) { Icon(Icons.Outlined.DeleteOutline, "删除对话") }
+                        }
+                    },
                     modifier = Modifier.clickable { vm.select(saved); dismiss() })
             }
         }
+    }
+    renaming?.let { id ->
+        AlertDialog(onDismissRequest = { renaming = null }, title = { Text("重命名对话") },
+            text = {
+                OutlinedTextField(name, { name = it.take(60) }, singleLine = true, label = { Text("标题") },
+                    modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = { vm.renameHistory(id, name); renaming = null }) {
+                    Text("保存")
+                }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("取消") } })
     }
     delete?.let { id ->
         AlertDialog(onDismissRequest = { delete = null }, title = { Text("删除这段对话？") },
