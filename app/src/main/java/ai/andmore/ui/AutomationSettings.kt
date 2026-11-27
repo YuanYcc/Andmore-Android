@@ -86,7 +86,7 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
             showMonitor = !showMonitor
         }
         if (showMonitor) {
-            AutomationCountdown(state, active, listenerConnected, ui.automationNotificationAccess)
+            AutomationCountdown(state, active, listenerConnected, ui.automationNotificationAccess, binding)
             if (!ui.notificationsAllowed) TextButton(onClick = activity::allowNotifications) { Text("允许 Andmore 通知") }
             OutlinedButton(enabled = !probing, onClick = {
                 scope.launch {
@@ -292,7 +292,9 @@ private fun EditableNotification(item: IncomingMessage, settings: AutomationSett
 }
 
 @Composable
-private fun AutomationCountdown(state: AutomationState, active: Tier?, connected: Boolean, granted: Boolean) {
+private fun AutomationCountdown(
+    state: AutomationState, active: Tier?, connected: Boolean, granted: Boolean, binding: NotificationBinding
+) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val deadline = state.nextInboxDeadline(now)
     LaunchedEffect(deadline) {
@@ -311,6 +313,7 @@ private fun AutomationCountdown(state: AutomationState, active: Tier?, connected
         active != null -> "${active.name} 正在处理"
         left == 0L -> "倒计时已到，等待执行"
         left != null -> "下一批初筛 ${left / 60} 分 ${(left % 60).toString().padStart(2, '0')} 秒"
+        !connected && binding == NotificationBinding.TIMED_OUT -> "通知监听连接超时"
         !connected -> "等待 Android 连接监听"
         state.settings.review -> "等待通知或逐条确认"
         else -> "等待符合名单的新通知"

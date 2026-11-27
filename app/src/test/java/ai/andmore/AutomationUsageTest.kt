@@ -2,11 +2,32 @@ package ai.andmore
 
 import ai.andmore.agent.*
 import ai.andmore.automation.*
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
 class AutomationUsageTest {
     private val message = IncomingMessage("notice", "android-key", "com.tencent.mm", "小林", "订单 ABC，晚上九点见", 1)
+
+    @Test
+    fun notificationRebindStopsOnCallbackOrWhenPermissionIsUnavailable() = runTest {
+        val windows = mutableListOf<Long>()
+        var attempts = 0
+        assertTrue(reconnectNotificationListener({ true }, { attempts++ }) {
+            windows += it
+            attempts == 2
+        })
+        assertEquals(listOf(1_000L, 2_500L), windows)
+        assertEquals(2, attempts)
+
+        attempts = 0
+        assertFalse(reconnectNotificationListener({ attempts == 0 }, { attempts++ }) { false })
+        assertEquals(1, attempts)
+
+        attempts = 0
+        assertFalse(reconnectNotificationListener({ true }, { attempts++ }) { false })
+        assertEquals(3, attempts)
+    }
 
     @Test
     fun countdownUsesPendingDeadlineAndTraceSurvivesSerialization() {
