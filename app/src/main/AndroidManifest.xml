@@ -41,7 +41,7 @@
         <activity android:name=".automation.PhoneWakeActivity" android:exported="false"
             android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />
         <receiver android:name=".control.PhoneStopReceiver" android:exported="false" />
-        <service android:name=".automation.MessageNotifications" android:exported="true"
+        <service android:name=".automation.MessageNotifications" android:exported="false"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:label="Andmore 重要消息">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

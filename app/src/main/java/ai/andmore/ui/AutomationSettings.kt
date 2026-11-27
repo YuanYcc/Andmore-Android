@@ -33,6 +33,7 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     val state by vm.automation.collectAsStateWithLifecycle()
     val active by vm.automationTier.collectAsStateWithLifecycle()
     val listenerConnected by MessageNotifications.connections.collectAsStateWithLifecycle()
+    val binding by MessageNotifications.bindingStatus.collectAsStateWithLifecycle()
     val notificationStatus by AutomationRuntime.notificationStatus.collectAsStateWithLifecycle()
     var settings by remember(state.settings) { mutableStateOf(state.settings) }
     var triageMinutes by remember(state.settings) { mutableStateOf(state.settings.triageIntervalMinutes.toString()) }
@@ -71,9 +72,16 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
         PanelToggle("启用重要消息任务", settings.enabled) { settings = settings.copy(enabled = it) }
         PanelLink(when {
             listenerConnected -> "通知监听已连接"
-            ui.automationNotificationAccess -> "通知已授权，等待系统连接"
+            ui.automationNotificationAccess && binding == NotificationBinding.TIMED_OUT -> "通知已授权，连接超时"
+            ui.automationNotificationAccess && binding == NotificationBinding.WAITING_CALLBACK -> "Android 已绑定，等待连接回调"
+            ui.automationNotificationAccess -> "通知已授权，正在重连"
             else -> "授权读取通知"
         }, "系统通知将按已保存的规则筛选", onClick = activity::openNotificationAccess)
+        if (ui.automationNotificationAccess && !listenerConnected && binding == NotificationBinding.TIMED_OUT) {
+            Text("可重试连接，或进入系统权限页关闭后重新开启「Andmore 重要消息」。",
+                style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { MessageNotifications.recoverBinding(activity) }) { Text("重试连接") }
+        }
         PanelLink(if (showMonitor) "收起监听进度" else "倒计时与监听诊断", notificationStatus) {
             showMonitor = !showMonitor
         }

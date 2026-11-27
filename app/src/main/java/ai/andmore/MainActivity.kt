@@ -2,6 +2,7 @@ package ai.andmore
 
 import ai.andmore.agent.*
 import ai.andmore.automation.RunDiagnostics
+import ai.andmore.automation.MessageNotifications
 import ai.andmore.control.ControlFailure
 import ai.andmore.control.ControlTarget
 import ai.andmore.control.PhoneTaskOptions
@@ -107,7 +108,17 @@ class MainActivity : ComponentActivity(), DeviceActions {
         }
     }
 
-    fun openNotificationAccess() = openSystemSetting(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+    fun openNotificationAccess() {
+        try {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                    MessageNotifications.component(this).flattenToString()))
+        } catch (_: ActivityNotFoundException) {
+            openSystemSetting(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        } catch (_: SecurityException) {
+            openSystemSetting(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        }
+    }
     fun openConversationAccessibility() = openSystemSetting(Settings.ACTION_ACCESSIBILITY_SETTINGS)
 
     internal fun launchControlTarget(target: ControlTarget) {

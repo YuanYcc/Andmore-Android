@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import android.os.IBinder
 import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -29,6 +30,21 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
+internal enum class NotificationBinding {
+    IDLE, REQUESTING, WAITING_CALLBACK, CONNECTED, TIMED_OUT
+}
+
+internal suspend fun reconnectNotificationListener(
+    allowed: () -> Boolean, request: () -> Unit, awaitCallback: suspend (Long) -> Boolean
+): Boolean {
+    for (window in listOf(1_000L, 2_500L, 4_500L)) {
+        if (!allowed()) return false
+        request()
+        if (awaitCallback(window)) return true
+    }
+    return false
+}
+
 class MessageNotifications : NotificationListenerService() {
     private val tasks = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var watchingUnlock = false
@@ -39,10 +55,25 @@ class MessageNotifications : NotificationListenerService() {
         }
     }
 
+    override fun onBind(intent: Intent): IBinder = super.onBind(intent).also {
+        if (intent.action == SERVICE_INTERFACE) {
+            boundService = this
+            if (listener !== this) binding.value = NotificationBinding.WAITING_CALLBACK
+            RunDiagnostics.record(this, "通知监听 Android 已调用 onBind")
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        clearConnection()
+        recoverBinding(applicationContext)
+        return super.onUnbind(intent)
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         listener = this
         connected.value = true
+        binding.value = NotificationBinding.CONNECTED
         RunDiagnostics.record(this, "通知监听 已连接")
         tasks.launch { AutomationRuntime.note(applicationContext, "系统已连接通知监听", "连接") }
         timer?.cancel()
@@ -67,7 +98,7 @@ class MessageNotifications : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         clearConnection()
-        if (accessGranted(this)) runCatching { requestRebind(ComponentName(this, MessageNotifications::class.java)) }
+        recoverBinding(applicationContext)
         super.onListenerDisconnected()
     }
 
@@ -119,9 +150,11 @@ class MessageNotifications : NotificationListenerService() {
 
     private fun clearConnection() {
         timer?.cancel()
+        if (boundService === this) boundService = null
         if (listener === this) {
             listener = null
             connected.value = false
+            binding.value = NotificationBinding.IDLE
             RunDiagnostics.record(this, "通知监听 已断开")
         }
     }
@@ -137,6 +170,13 @@ class MessageNotifications : NotificationListenerService() {
         @Volatile private var listener: MessageNotifications? = null
         private val connected = MutableStateFlow(false)
         internal val connections = connected.asStateFlow()
+        @Volatile private var boundService: MessageNotifications? = null
+        private val binding = MutableStateFlow(NotificationBinding.IDLE)
+        internal val bindingStatus = binding.asStateFlow()
+        private val bindingScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private var reconnectJob: Job? = null
+
+        internal fun component(context: Context) = ComponentName(context, MessageNotifications::class.java)
 
         private data class Probe(val tag: String, val delivered: CompletableDeferred<Unit>)
         private val probe = AtomicReference<Probe?>()
@@ -144,8 +184,10 @@ class MessageNotifications : NotificationListenerService() {
         internal suspend fun runProbe(context: Context): String = withContext(Dispatchers.IO) {
             if (!accessGranted(context)) throw ai.andmore.agent.ServiceError("系统尚未允许 Andmore 读取通知")
             recoverBinding(context)
-            if (withTimeoutOrNull(5_000) { connections.first { it } } != true)
-                throw ai.andmore.agent.ServiceError("通知读取已授权，Android 尚未连接监听服务")
+            if (withTimeoutOrNull(9_000) { bindingStatus.first {
+                    it == NotificationBinding.CONNECTED || it == NotificationBinding.TIMED_OUT
+                } } != NotificationBinding.CONNECTED)
+                throw ai.andmore.agent.ServiceError("通知监听连接超时，请检查系统授权后重试")
             val manager = context.getSystemService(NotificationManager::class.java)
             if (!manager.areNotificationsEnabled())
                 throw ai.andmore.agent.ServiceError("请先允许 Andmore 发送通知，再进行本机自检")
@@ -171,12 +213,36 @@ class MessageNotifications : NotificationListenerService() {
         }
 
         internal fun recoverBinding(context: Context) {
-            if (listener == null && accessGranted(context))
-                runCatching { requestRebind(ComponentName(context, MessageNotifications::class.java)) }
+            val app = context.applicationContext
+            bindingScope.launch {
+                if (!accessGranted(app)) {
+                    reconnectJob?.cancel()
+                    binding.value = NotificationBinding.IDLE
+                    return@launch
+                }
+                if (listener != null || reconnectJob?.isActive == true) return@launch
+                binding.value = if (boundService != null) NotificationBinding.WAITING_CALLBACK else NotificationBinding.REQUESTING
+                reconnectJob = launch {
+                    var attempt = 0
+                    val success = reconnectNotificationListener(
+                        allowed = { accessGranted(app) },
+                        request = {
+                            attempt++
+                            val requested = runCatching { requestRebind(component(app)) }.isSuccess
+                            RunDiagnostics.record(app, "通知监听 第 $attempt 次重连请求 ${if (requested) "已提交系统" else "失败"}")
+                        },
+                        awaitCallback = { timeout -> withTimeoutOrNull(timeout) { connections.first { it } } == true })
+                    if (!success && listener == null) {
+                        binding.value = if (accessGranted(app)) NotificationBinding.TIMED_OUT else NotificationBinding.IDLE
+                        RunDiagnostics.record(app, if (boundService == null) "通知监听 未收到系统 onBind"
+                            else "通知监听 已 onBind，未收到 onListenerConnected")
+                    }
+                }
+            }
         }
 
         internal fun accessGranted(context: Context): Boolean = context.getSystemService(NotificationManager::class.java)
-            .isNotificationListenerAccessGranted(ComponentName(context, MessageNotifications::class.java))
+            .isNotificationListenerAccessGranted(component(context))
 
         private fun isSummary(sbn: StatusBarNotification) =
             sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
