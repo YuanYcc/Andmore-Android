@@ -575,11 +575,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun saveHistoryTitle(id: String, title: String, onlyIfUnnamed: Boolean) {
-        val current = state.value
-        val updated = current.withHistoryTitle(id, title, onlyIfUnnamed)
-        if (updated === current) return
-        mutable.value = updated
-        writes.trySend { store.saveConversations(updated.history) }
+        val oldHistory = state.value.history
+        val newHistory = mutable.updateAndGet { it.withHistoryTitle(id, title, onlyIfUnnamed) }.history
+        if (newHistory !== oldHistory) writes.trySend { store.saveConversations(newHistory) }
     }
 
     private fun generateHistoryTitle(id: String, configured: ModelConfig? = null) {
