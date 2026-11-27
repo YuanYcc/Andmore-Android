@@ -122,6 +122,27 @@ class ChatPhoneTest {
     }
 
     @Test
+    fun protectedTurnsKeepOrdinaryHistoryAndDoNotLeakOnLaterSaves() {
+        val older = List(61) { Conversation(turns = listOf(Turn(role = "user", text = "旧对话 $it"))) }
+        val conversation = Conversation(turns = listOf(
+            Turn(role = "user", text = "帮我保存 TXT"),
+            Turn(role = "assistant", text = "已保存 Download/测试.txt"),
+            Turn(role = "user", text = "读取私密资料"),
+            Turn(role = "assistant", text = "私密正文", failure = "私密失败详情", historyProtected = true)
+        ))
+        val state = UiState(conversation = conversation, history = older)
+        val saved = state.historyWith(conversation)
+        assertEquals(62, saved.size)
+        assertEquals(conversation.id, saved.first().id)
+        assertEquals("已保存 Download/测试.txt", saved.first().turns[1].text)
+        assertEquals("敏感结果已省略", saved.first().turns.last().text)
+        assertNull(saved.first().turns.last().failure)
+        val next = conversation.copy(turns = conversation.turns + Turn(role = "user", text = "再做一件事"))
+        assertFalse(state.copy(history = saved).historyWith(next).first().turns.any { it.text == "私密正文" })
+        assertEquals(older, state.copy(privateMode = true).historyWith(conversation))
+    }
+
+    @Test
     fun temporaryModeCanCloseWithoutPersistingItsPreviousMessages() {
         val public = Conversation(turns = listOf(Turn(role = "user", text = "已保存的普通对话")))
         val entered = UiState(conversation = public, history = listOf(public)).switchTemporary()
