@@ -126,5 +126,28 @@ data class AutomationState(
     val reports: List<AutomationReport> = emptyList()
 )
 
+internal const val notificationRetentionMs = 24 * 60 * 60_000L
+
+internal fun AutomationState.nextInboxMessage(now: Long): IncomingMessage? =
+    if (!settings.enabled) null else queue.asSequence()
+        .filter { it.phase == MessagePhase.INBOX && it.receivedAt >= now - notificationRetentionMs &&
+            it.approveAt != null && settings.accepts(it.pkg, it.sender) }
+        .minByOrNull { it.approveAt ?: Long.MAX_VALUE }
+
+internal fun AutomationState.nextInboxDeadline(now: Long): Long? = nextInboxMessage(now)?.approveAt
+
+internal fun AutomationState.withSettings(next: AutomationSettings, now: Long): AutomationState {
+    val nextDeadline = if (settings.review && !next.review) now + next.triageIntervalMillis else null
+    return copy(settings = next, queue = if (!next.enabled) emptyList() else
+        queue.filter { next.accepts(it.pkg, it.sender) }.map { item ->
+            when {
+                item.phase != MessagePhase.INBOX || item.edited -> item
+                next.review && !settings.review -> item.copy(approveAt = null)
+                nextDeadline != null && item.approveAt == null -> item.copy(approveAt = nextDeadline)
+                else -> item
+            }
+        })
+}
+
 internal data class Triage(val keep: Boolean = true, val tier: Tier = Tier.LUNA)
 
