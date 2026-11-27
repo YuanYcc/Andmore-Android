@@ -37,10 +37,10 @@ data class Turn(
 data class Conversation(
     val id: String = UUID.randomUUID().toString(),
     val turns: List<Turn> = emptyList(),
-    val updated: Long = System.currentTimeMillis()
+    val updated: Long = System.currentTimeMillis(),
+    val savedTitle: String = ""
 ) {
-    val title get() = turns.firstOrNull { it.role == "user" }?.text?.lineSequence()?.firstOrNull()?.take(48)
-        ?: "新对话"
+    val title get() = savedTitle.ifBlank { "未命名对话" }
 }
 
 @Serializable
