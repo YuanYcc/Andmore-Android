@@ -962,7 +962,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     ).containsMatchIn(text)
 
     private companion object {
-        val privateTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
+        val privateTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "保存 TXT 文件", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
             "分析已授权画面", "查询附近生活服务", "读取已关联游戏库", "读取商家详情")
     }
 }

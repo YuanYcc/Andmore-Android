@@ -69,25 +69,30 @@ class AgentTest {
                 throw ServiceError("用户未确认外部跳转")
         }
         val requested = listOf("get_current_location", "capture_screen", "search_nearby_places", "get_steam_library",
-            "web_search", "read_user_document")
+            "web_search", "read_user_document", "create_text_document")
         val returned = mutableMapOf<String, ToolResult>()
         val model = object : Models {
             override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>) =
                 object : ModelSession {
                     override suspend fun next(onText: (String) -> Unit) = if (returned.isNotEmpty()) emptyList() else
-                        requested.map { FunctionCall(it, it, if (it == "web_search") obj("query" to "test") else obj()) }
+                        requested.map { FunctionCall(it, it, when (it) {
+                            "web_search" -> obj("query" to "test")
+                            "create_text_document" -> obj("contents" to "测试正文")
+                            else -> obj()
+                        }) }
                     override fun returnResults(results: List<Pair<FunctionCall, ToolResult>>) {
                         results.forEach { (call, result) -> returned[call.name] = result }
                     }
                 }
         }
         val tools = Toolset(device, ServiceConfig(Preferences(), emptyMap()), config, model, Http()).tools()
-        assertEquals(25, tools.size)
+        assertEquals(26, tools.size)
         assertEquals(tools.size, tools.map { it.name }.distinct().size)
         assertTrue(tools.all { it.description.isNotBlank() && it.source.isNotBlank() && it.timeoutMs > 0 })
         Agent(tools, model).reply(config, listOf(Message("user", "请求权限")), emptyList(), {}, { _, _, _ -> })
         assertEquals(requested.toSet(), returned.keys)
         assertTrue(returned.values.all { !it.error.isNullOrBlank() && it.cards.isEmpty() })
+        assertEquals("当前设备无法新建文本文件", returned.getValue("create_text_document").error)
         assertTrue(returned.getValue("capture_screen").error!!.contains("授权"))
         assertTrue(returned.getValue("get_current_location").error!!.contains("授权"))
         assertTrue(returned.getValue("search_nearby_places").error!!.contains("未配置"))

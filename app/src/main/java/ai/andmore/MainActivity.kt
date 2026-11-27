@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity(), DeviceActions {
     private var pendingLocation: CompletableDeferred<Boolean>? = null
     private var pendingScreen: CompletableDeferred<Boolean>? = null
     private var pendingLink: CompletableDeferred<Boolean>? = null
+    private var pendingCreateDocument: CompletableDeferred<Uri?>? = null
     private var pendingDocument: CompletableDeferred<Uri?>? = null
     private var continuousRequested = false
     private var projectionStarting = false
@@ -49,6 +50,9 @@ class MainActivity : ComponentActivity(), DeviceActions {
     }
     private val notificationLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         vm.refreshPermissions()
+    }
+    private val createDocumentLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
+        pendingCreateDocument?.complete(it)
     }
     private val documentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
         pendingDocument?.complete(it)
@@ -93,6 +97,7 @@ class MainActivity : ComponentActivity(), DeviceActions {
         pendingScreen?.complete(false)
         pendingLink?.complete(false)
         pendingDocument?.complete(null)
+        pendingCreateDocument?.complete(null)
         super.onDestroy()
     }
 
@@ -252,6 +257,39 @@ class MainActivity : ComponentActivity(), DeviceActions {
 
     override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig, options: PhoneTaskOptions): ToolResult =
         vm.runChatPhoneControl(this, app, task, model, options)
+
+    override suspend fun createTextDocument(name: String, contents: String): String {
+        val title = name.trim().ifBlank { "测试.txt" }.let { if (it.endsWith(".txt", ignoreCase = true)) it else "$it.txt" }
+        if (title.length > 120 || title.any { it.isISOControl() || it in "/\\:*?\"<>|" })
+            throw ServiceError("请使用普通 TXT 文件名，不能包含目录或特殊字符")
+        if (contents.isBlank()) throw ServiceError("请提供要写入 TXT 的文字")
+        val picked = withContext(Dispatchers.Main.immediate) {
+            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                throw ServiceError("请先返回 Andmore AI 保存文本文件")
+            if (pendingCreateDocument?.isActive == true) throw ServiceError("正在等待选择保存位置")
+            val waiter = CompletableDeferred<Uri?>()
+            pendingCreateDocument = waiter
+            try {
+                createDocumentLauncher.launch(title)
+                withTimeoutOrNull(55_000) { waiter.await() } ?: throw ServiceError("未保存 TXT，已取消或超时")
+            } catch (_: ActivityNotFoundException) {
+                throw ServiceError("此设备没有可用的文件保存界面")
+            } finally {
+                waiter.cancel()
+                pendingCreateDocument = null
+            }
+        }
+        return withContext(Dispatchers.IO) {
+            if (picked.scheme != "content") throw ServiceError("系统没有返回授权写入的文件")
+            // 系统只授权写入用户刚确认创建的文件。
+            contentResolver.openOutputStream(picked, "w")?.use { it.write(contents.toByteArray(Charsets.UTF_8)) }
+                ?: throw ServiceError("无法写入所选位置")
+            runCatching {
+                contentResolver.query(picked, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            }.getOrNull() ?: title
+        }
+    }
 
     override suspend fun readUserDocument(): UserDocument {
         val picked = withContext(Dispatchers.Main.immediate) {

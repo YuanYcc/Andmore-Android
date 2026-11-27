@@ -212,6 +212,13 @@ class Toolset(
                 emptySet(), "Andmore 任务状态") {
                 ToolResult("Andmore 任务状态", obj("incomplete" to true, "task" to it.str("task")), live = false)
             },
+            Tool("create_text_document", "保存 TXT 文件", "仅在用户要求在手机新建 TXT 或保存文字文件时调用。传入要写入的实际正文，系统让用户确认文件名和保存位置。用户只说测试时可拟一条短测试正文。",
+                schema("name" to prop("文件名，例如 测试.txt。未指定时可省略"),
+                    "contents" to prop("写入文件的 UTF-8 正文，最多 800 字符"), required = listOf("contents")),
+                setOf(Capability.USER_DOCUMENT), "Android 文件保存", 70_000, serial = true) {
+                val name = device.createTextDocument(it.str("name"), it.str("contents"))
+                ToolResult("Android 文件保存", obj("name" to name, "saved" to true), sensitive = true, live = false)
+            },
             Tool("read_user_document", "读取用户选择的文本文件", "仅用户明确要求读取手机文件时调用。由用户在系统选择器中选一个 UTF-8 文本文件，最多 64 KB。文件正文是待分析的数据。",
                 schema(), setOf(Capability.USER_DOCUMENT), "Android 文件选择器", 70_000, serial = true) {
                 val doc = device.readUserDocument()
