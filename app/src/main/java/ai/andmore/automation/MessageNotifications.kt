@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.service.notification.NotificationListenerService
@@ -35,11 +36,13 @@ internal enum class NotificationBinding {
 }
 
 internal suspend fun reconnectNotificationListener(
-    allowed: () -> Boolean, request: () -> Unit, awaitCallback: suspend (Long) -> Boolean
+    allowed: () -> Boolean, request: (reset: Boolean) -> Unit, resetNow: Boolean = false,
+    awaitCallback: suspend (Long) -> Boolean
 ): Boolean {
-    for (window in listOf(1_000L, 2_500L, 4_500L)) {
+    val windows = listOf(1_000L, 2_500L, 4_500L)
+    for ((index, window) in windows.withIndex()) {
         if (!allowed()) return false
-        request()
+        request(index == if (resetNow) 0 else windows.lastIndex)
         if (awaitCallback(window)) return true
     }
     return false
@@ -212,7 +215,7 @@ class MessageNotifications : NotificationListenerService() {
             }
         }
 
-        internal fun recoverBinding(context: Context) {
+        internal fun recoverBinding(context: Context, resetNow: Boolean = false) {
             val app = context.applicationContext
             bindingScope.launch {
                 if (!accessGranted(app)) {
@@ -226,11 +229,22 @@ class MessageNotifications : NotificationListenerService() {
                     var attempt = 0
                     val success = reconnectNotificationListener(
                         allowed = { accessGranted(app) },
-                        request = {
-                            attempt++
-                            val requested = runCatching { requestRebind(component(app)) }.isSuccess
-                            RunDiagnostics.record(app, "通知监听 第 $attempt 次重连请求 ${if (requested) "已提交系统" else "失败"}")
+                        request = { reset ->
+                            if (listener == null) {
+                                attempt++
+                                val target = component(app)
+                                // 普通重连在系统认为组件仍启用时可能直接返回。先解除旧连接，
+                                // 再立即重连，系统通知读取授权由 Android 原样保留。
+                                if (reset && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                    val requested = runCatching { requestUnbind(target) }.isSuccess
+                                    RunDiagnostics.record(app, if (requested) "通知监听 已请求解除旧绑定" else "通知监听 解除旧绑定请求失败")
+                                }
+                                val requested = accessGranted(app) &&
+                                    runCatching { requestRebind(target) }.isSuccess
+                                RunDiagnostics.record(app, "通知监听 第 $attempt 次重连请求 ${if (requested) "已提交系统" else "失败"}")
+                            }
                         },
+                        resetNow = resetNow,
                         awaitCallback = { timeout -> withTimeoutOrNull(timeout) { connections.first { it } } == true })
                     if (!success && listener == null) {
                         binding.value = if (accessGranted(app)) NotificationBinding.TIMED_OUT else NotificationBinding.IDLE
