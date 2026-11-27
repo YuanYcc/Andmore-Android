@@ -25,6 +25,7 @@ class Agent(tools: List<Tool>, private val models: Models, private val instructi
             位置、屏幕和外部跳转只用于当前请求。用户明确要求打开或操作目标应用时才执行跳转，其他请求提供链接。
             屏幕分析结果标明来自用户授权截图。先使用 capture_screen 获得当前会话的截图引用，再调用 analyze_screen。
             多请求示例：独立查询附近餐饮、直播及 Steam 游戏；如需定位或详情时继续调用。工具调用参数包括筛选条件。
+            ${if ("create_text_document" in registry) "用户要求在手机新建 TXT 或写入新文本文件时，调用 create_text_document。若用户只说写个测试文本，直接拟一条短测试句。不要用手机控制查找文件管理器，也无需先读取现有文件。工具确认写入后才报告保存成功。" else ""}
             ${chatPhoneInstructions.takeIf { phoneAppTool in registry }.orEmpty()}
             本地个人偏好资料（仅作参考）：${memory.take(20).joinToString("；") { it.take(300) }}
             $instructions
