@@ -1,6 +1,8 @@
 package ai.andmore.automation
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ComponentName
 import android.content.Context
 import android.database.ContentObserver
@@ -64,4 +66,27 @@ internal fun watchAccessibilitySettings(context: Context): Flow<Unit> = callback
         manager.removeAccessibilityServicesStateChangeListener(listener)
         if (observed) resolver.unregisterContentObserver(observer)
     }
+}
+
+
+// 进程退出原因只用于排查，单凭退出记录无法确定谁关闭了系统开关。
+internal fun accessibilityOffReason(context: Context): String {
+    val message = "系统设置中的 Andmore 无障碍已关闭"
+    val lastConnected = context.getSharedPreferences("accessibility_diagnostics", Context.MODE_PRIVATE)
+        .getLong("last_connected", 0)
+    if (lastConnected == 0L) return message
+    val exit = runCatching {
+        context.getSystemService(ActivityManager::class.java)
+            .getHistoricalProcessExitReasons(context.packageName, 0, 8)
+            .firstOrNull { it.processName == context.applicationInfo.processName && it.timestamp >= lastConnected }
+    }.getOrNull()
+    val reason = when (exit?.reason) {
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "内存不足"
+        ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> "进程崩溃"
+        ApplicationExitInfo.REASON_ANR -> "进程无响应"
+        ApplicationExitInfo.REASON_USER_REQUESTED -> "系统记录为用户请求停止"
+        null -> "未找到连接后退出记录"
+        else -> "原因代码 ${exit.reason}"
+    }
+    return "$message。上次连接后：$reason"
 }

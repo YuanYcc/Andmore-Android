@@ -28,6 +28,8 @@ class ConversationAccessibility : AccessibilityService() {
         private set
     override fun onServiceConnected() {
         super.onServiceConnected()
+        getSharedPreferences("accessibility_diagnostics", MODE_PRIVATE).edit()
+            .putLong("last_connected", System.currentTimeMillis()).apply()
         binding.value = this
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
