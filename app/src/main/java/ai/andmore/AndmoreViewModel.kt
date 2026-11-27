@@ -225,6 +225,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             sharedFilesAllowed = android.os.Environment.isExternalStorageManager(),
             automationNotificationAccess = MessageNotifications.accessGranted(context)) }
         refreshAccessibility()
+        MessageNotifications.recoverBinding(context)
     }
 
     private fun refreshAccessibility() {

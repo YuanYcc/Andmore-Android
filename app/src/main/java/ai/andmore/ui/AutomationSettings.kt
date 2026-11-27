@@ -27,6 +27,8 @@ import kotlinx.coroutines.launch
 internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activity: MainActivity) {
     val state by vm.automation.collectAsStateWithLifecycle()
     val active by vm.automationTier.collectAsStateWithLifecycle()
+    val listenerConnected by MessageNotifications.connections.collectAsStateWithLifecycle()
+    val notificationStatus by AutomationRuntime.notificationStatus.collectAsStateWithLifecycle()
     var settings by remember(state.settings) { mutableStateOf(state.settings) }
     var triageMinutes by remember(state.settings) { mutableStateOf(state.settings.triageIntervalMinutes.toString()) }
     val validTriageMinutes = triageMinutes.toIntOrNull()?.let { it in triageIntervalRange } == true
@@ -59,8 +61,12 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
         Text(active?.let { "当前执行 · ${it.name}" } ?: if (state.settings.enabled) "规则已启用" else "规则已暂停",
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         PanelToggle("启用重要消息任务", settings.enabled) { settings = settings.copy(enabled = it) }
-        PanelLink(if (ui.automationNotificationAccess) "通知读取已授权" else "授权读取通知",
-            "系统通知将按已保存的规则筛选", onClick = activity::openNotificationAccess)
+        PanelLink(when {
+            listenerConnected -> "通知监听已连接"
+            ui.automationNotificationAccess -> "通知已授权，等待系统连接"
+            else -> "授权读取通知"
+        }, "系统通知将按已保存的规则筛选", onClick = activity::openNotificationAccess)
+        notificationStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 
     ControlSection("初筛名单") {
@@ -147,6 +153,10 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     if (inbox.isNotEmpty() || queued > 0) {
         ControlSection("待处理消息") {
             if (queued > 0) Text("$queued 项等待执行", style = MaterialTheme.typography.bodySmall)
+            state.nextInboxDeadline(System.currentTimeMillis())?.let { due ->
+                val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(due))
+                Text("最早初筛时间 $time", style = MaterialTheme.typography.bodySmall)
+            }
             inbox.take(8).forEach { EditableNotification(it, state.settings, vm) }
         }
     }

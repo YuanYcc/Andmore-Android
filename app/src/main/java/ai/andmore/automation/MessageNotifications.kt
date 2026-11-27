@@ -17,12 +17,18 @@ import android.service.notification.StatusBarNotification
 import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
 class MessageNotifications : NotificationListenerService() {
     private val tasks = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var watchingUnlock = false
+    private var timer: Job? = null
     private val unlocked = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_USER_PRESENT) recover()
@@ -32,6 +38,21 @@ class MessageNotifications : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         listener = this
+        connected.value = true
+        RunDiagnostics.record(this, "通知监听 已连接")
+        timer?.cancel()
+        timer = tasks.launch {
+            AutomationRuntime.state.map { state ->
+                val next = state.nextInboxMessage(System.currentTimeMillis())
+                next?.approveAt?.let { next.id to it }
+            }.distinctUntilChanged().collectLatest { pending ->
+                    if (pending != null) {
+                        delay((pending.second - System.currentTimeMillis()).coerceAtLeast(0))
+                        // 在监听服务保持连接时补充一次触发，WorkManager 仍负责持久化恢复。
+                        tasks.launch { serviceAttemptLocal { AutomationRuntime.runInbox(applicationContext) } }
+                    }
+                }
+        }
         if (!watchingUnlock) {
             ContextCompat.registerReceiver(this, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED)
             watchingUnlock = true
@@ -40,24 +61,36 @@ class MessageNotifications : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
-        if (listener === this) listener = null
+        clearConnection()
+        if (accessGranted(this)) runCatching { requestRebind(ComponentName(this, MessageNotifications::class.java)) }
         super.onListenerDisconnected()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val pkg = sbn.packageName
-        if (pkg == packageName || AutomationRuntime.cachedSettings()?.acceptsApp(pkg) == false || !messageCandidate(sbn)) return
+        if (pkg == packageName || AutomationRuntime.cachedSettings()?.acceptsApp(pkg) == false) return
         tasks.launch {
             serviceAttemptLocal {
-                val config = AutomationRuntime.cachedSettings() ?: AutomationRuntime.read(applicationContext).settings
+                val context = applicationContext
+                val config = AutomationRuntime.cachedSettings() ?: AutomationRuntime.read(context).settings
                 if (!config.acceptsApp(pkg)) return@serviceAttemptLocal
-                val item = parse(sbn, null)?.takeIf { config.accepts(pkg, it.sender) } ?: return@serviceAttemptLocal
+                val summary = isSummary(sbn)
+                if (sbn.isOngoing || summary && (pkg != "com.tencent.mm" ||
+                        runCatching { activeNotifications.orEmpty() }.getOrDefault(emptyArray())
+                            .any { it.groupKey == sbn.groupKey && !isSummary(it) && !it.isOngoing }))
+                    return@serviceAttemptLocal
+                val item = parse(sbn, null, allowSummary = summary)
+                if (item == null || !config.accepts(pkg, item.sender)) {
+                    AutomationRuntime.note(context, if (item == null) "收到通知，但没有可识别的消息字段"
+                        else "收到通知，但发件人未匹配初筛名单")
+                    return@serviceAttemptLocal
+                }
                 val label = runCatching {
                     val pm = packageManager
                     val app = pm.getApplicationInfo(pkg, android.content.pm.PackageManager.ApplicationInfoFlags.of(0))
                     pm.getApplicationLabel(app).toString().trim().take(100).ifBlank { null }
                 }.getOrNull() ?: platformNames[pkg]
-                AutomationRuntime.post(applicationContext, item.copy(sourceTitle = label))
+                AutomationRuntime.post(context, item.copy(sourceTitle = label))
             }
         }
     }
@@ -66,8 +99,17 @@ class MessageNotifications : NotificationListenerService() {
         tasks.launch { serviceAttemptLocal { AutomationRuntime.recover(applicationContext) } }
     }
 
+    private fun clearConnection() {
+        timer?.cancel()
+        if (listener === this) {
+            listener = null
+            connected.value = false
+            RunDiagnostics.record(this, "通知监听 已断开")
+        }
+    }
+
     override fun onDestroy() {
-        if (listener === this) listener = null
+        clearConnection()
         if (watchingUnlock) unregisterReceiver(unlocked)
         tasks.cancel()
         super.onDestroy()
@@ -75,15 +117,22 @@ class MessageNotifications : NotificationListenerService() {
 
     companion object {
         @Volatile private var listener: MessageNotifications? = null
+        private val connected = MutableStateFlow(false)
+        internal val connections = connected.asStateFlow()
+
+        internal fun recoverBinding(context: Context) {
+            if (listener == null && accessGranted(context))
+                runCatching { requestRebind(ComponentName(context, MessageNotifications::class.java)) }
+        }
 
         internal fun accessGranted(context: Context): Boolean = context.getSystemService(NotificationManager::class.java)
             .isNotificationListenerAccessGranted(ComponentName(context, MessageNotifications::class.java))
 
-        private fun messageCandidate(sbn: StatusBarNotification) = !sbn.isOngoing &&
-            sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+        private fun isSummary(sbn: StatusBarNotification) =
+            sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
 
-        private fun parse(sbn: StatusBarNotification, sourceTitle: String?): IncomingMessage? {
-            if (!messageCandidate(sbn)) return null
+        private fun parse(sbn: StatusBarNotification, sourceTitle: String?, allowSummary: Boolean = false): IncomingMessage? {
+            if (sbn.isOngoing || isSummary(sbn) && !allowSummary) return null
             val n = sbn.notification
             val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
             val latest = style?.messages?.lastOrNull()
@@ -97,7 +146,7 @@ class MessageNotifications : NotificationListenerService() {
                 (latest?.timestamp ?: sbn.postTime).toString()).joinToString("\u0000").toByteArray(StandardCharsets.UTF_8))
             val id = hash.take(18).joinToString("") { "%02x".format(it) }
             return IncomingMessage(id, sbn.key, sbn.packageName, sender.trim().take(180), body.take(3500),
-                sbn.postTime, group = style?.isGroupConversation == true, sourceTitle = sourceTitle)
+                sbn.postTime, group = isSummary(sbn) || style?.isGroupConversation == true, sourceTitle = sourceTitle)
         }
 
         private fun matching(item: IncomingMessage): StatusBarNotification? {

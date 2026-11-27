@@ -23,6 +23,22 @@ class AutomationUsageTest {
     }
 
     @Test
+    fun automaticModeSchedulesAlreadyQueuedMessagesWithoutReschedulingManualApprovals() {
+        val settings = AutomationSettings(enabled = true, apps = setOf(message.pkg), review = true, triageIntervalMinutes = 1)
+        val time = 1_000L
+        val waiting = message.copy(receivedAt = time)
+        val approved = message.copy(id = "approved", receivedAt = time, edited = true, approveAt = time + 5)
+        val state = AutomationState(settings, queue = listOf(waiting, approved))
+        val automatic = state.withSettings(settings.copy(review = false), time)
+        assertEquals(time + 60_000L, automatic.queue.first().approveAt)
+        assertEquals(approved, automatic.nextInboxMessage(time))
+        val manual = automatic.withSettings(settings, time)
+        assertNull(manual.queue.first().approveAt)
+        assertEquals(approved, manual.nextInboxMessage(time))
+        assertNull(manual.withSettings(settings.copy(enabled = false), time).nextInboxDeadline(time))
+    }
+
+    @Test
     fun sparseOrUnknownClassificationKeepsMessagesAndOnlyApprovedReasonsReject() {
         val sales = message.copy(id = "sale")
         val carrierProblem = message.copy(id = "carrier")

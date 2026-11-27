@@ -16,7 +16,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
-private const val DAY = 24 * 60 * 60_000L
 private const val TAG = "andmore.automation"
 private const val INBOX = "andmore.inbox"
 private const val ITEM = "item"
@@ -29,6 +28,13 @@ internal object AutomationRuntime {
     @Volatile private var initialized = false
     private val running = MutableStateFlow<Tier?>(null)
     val activeTier = running.asStateFlow()
+    private val status = MutableStateFlow<String?>(null)
+    val notificationStatus = status.asStateFlow()
+
+    fun note(context: Context, message: String) {
+        status.value = message
+        RunDiagnostics.record(context, "重要消息 $message")
+    }
 
     fun read(context: Context): AutomationState = synchronized(disk) {
         AppServices.of(context).store.automation().also { mutable.value = it; initialized = true }
@@ -47,34 +53,31 @@ internal object AutomationRuntime {
     }
 
     fun saveSettings(context: Context, settings: AutomationSettings) {
-        update(context) { current ->
-            current.copy(settings = settings, queue = if (!settings.enabled) emptyList() else
-                current.queue.filter { settings.accepts(it.pkg, it.sender) }.map { item ->
-                    if (settings.review && !current.settings.review && item.phase == MessagePhase.INBOX)
-                        item.copy(approveAt = null) else item
-                })
-        }
+        update(context) { current -> current.withSettings(settings, System.currentTimeMillis()) }
         if (settings.enabled) recover(context)
         else WorkManager.getInstance(context).cancelAllWorkByTag(TAG)
     }
 
     fun post(context: Context, item: IncomingMessage) {
-        var accepted = false
+        var queued = false
         val after = update(context) { state ->
             val now = System.currentTimeMillis()
             if (!state.settings.accepts(item.pkg, item.sender) || item.id in state.seen) state
             else {
-                accepted = true
                 // 到期记录不重复处理。最多保留最近一百条待办与有限去重记录。
-                val updated = state.queue.filter { it.receivedAt >= now - DAY }
+                val updated = state.queue.filter { it.receivedAt >= now - notificationRetentionMs }
                 val pending = item.copy(approveAt = state.settings.inboxDeadline(now, updated))
-                val retained = if (updated.size < 100) updated + pending else updated
+                queued = updated.size < 100
+                val retained = if (queued) updated + pending else updated
                 val lost = if (updated.size < 100) state.reports else
                     (listOf(AutomationReport(item.id, item.title, "待处理消息队列已满", now, failed = true)) + state.reports).take(20)
                 state.copy(queue = retained, seen = (state.seen + item.id).takeLast(500), reports = lost)
             }
         }
-        if (accepted && !after.settings.review) kickInbox(context, after)
+        if (queued) {
+            note(context, if (after.settings.review) "通知已入队，等待手动确认" else "通知已入队，等待 Luna 初筛")
+            if (!after.settings.review) kickInbox(context, after)
+        }
     }
 
     fun approve(context: Context, id: String, edited: String) {
@@ -103,9 +106,7 @@ internal object AutomationRuntime {
 
     private fun kickInbox(context: Context, state: AutomationState, tail: Boolean = false) {
         val now = System.currentTimeMillis()
-        val next = state.queue.filter { it.phase == MessagePhase.INBOX && it.receivedAt >= now - DAY }
-            .mapNotNull { it.approveAt }.minOrNull() ?: return
-        if (!state.settings.enabled) return
+        val next = state.nextInboxDeadline(now) ?: return
         val delay = (next - now).coerceAtLeast(if (tail) 1_500L else 0L)
         val request = OneTimeWorkRequestBuilder<InboxWorker>()
             .setInitialDelay(delay, TimeUnit.MILLISECONDS).addTag(TAG).build()
@@ -115,9 +116,27 @@ internal object AutomationRuntime {
 
     fun enqueueTask(context: Context, item: IncomingMessage) {
         val delay = (item.due - System.currentTimeMillis()).coerceAtLeast(0)
-        val request = OneTimeWorkRequestBuilder<ActionWorker>().setInitialDelay(delay, TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf(ITEM to item.id)).addTag(TAG).build()
+        val request = OneTimeWorkRequestBuilder<ActionWorker>()
+            .setInputData(workDataOf(ITEM to item.id)).addTag(TAG).apply {
+                if (delay == 0L) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                else setInitialDelay(delay, TimeUnit.MILLISECONDS)
+            }.build()
         WorkManager.getInstance(context).enqueueUniqueWork("andmore.task.${item.id}", ExistingWorkPolicy.KEEP, request)
+    }
+
+    suspend fun runInbox(context: Context) {
+        // 通知监听计时和持久化任务共用这把锁，到手后再检查是否有已到期的消息。
+        execution.lock()
+        try {
+            val now = System.currentTimeMillis()
+            val due = read(context).nextInboxDeadline(now) ?: return
+            if (due > now) return
+            setTier(Tier.LUNA)
+            classify(context)
+        } finally {
+            setTier(null)
+            execution.unlock()
+        }
     }
 
     fun setTier(value: Tier?) { running.value = value }
@@ -145,15 +164,10 @@ internal object AutomationRuntime {
 
 class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        // 等当前任务收尾后再初筛。等待期间不读取消息、不调用模型。
-        AutomationRuntime.execution.lock()
         try {
-            AutomationRuntime.setTier(Tier.LUNA)
-            classify(applicationContext)
+            AutomationRuntime.runInbox(applicationContext)
             Result.success()
         } finally {
-            AutomationRuntime.setTier(null)
-            AutomationRuntime.execution.unlock()
             withContext(NonCancellable) { AutomationRuntime.approvals(applicationContext, tail = true) }
         }
     }
@@ -177,11 +191,12 @@ class ActionWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 private suspend fun classify(context: Context) {
     val state = AutomationRuntime.read(context)
     val now = System.currentTimeMillis()
-    val active = state.queue.filter { it.phase == MessagePhase.INBOX && it.receivedAt >= now - DAY &&
+    val active = state.queue.filter { it.phase == MessagePhase.INBOX && it.receivedAt >= now - notificationRetentionMs &&
         state.settings.accepts(it.pkg, it.sender) &&
         it.approveAt?.let { at -> at <= now } == true }
         .take(8)
     if (!state.settings.enabled || active.isEmpty()) return
+    AutomationRuntime.note(context, "Luna 正在初筛 ${active.size} 条通知")
     val meter = UsageMeter()
     try {
         val settings = state.settings
@@ -211,9 +226,11 @@ private suspend fun classify(context: Context) {
             })
         }
         jobs.forEach { AutomationRuntime.enqueueTask(context, it) }
+        AutomationRuntime.note(context, "Luna 已初筛 ${active.size} 条，${jobs.size} 条进入执行队列")
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: Exception) {
+        AutomationRuntime.note(context, "Luna 初筛失败，详情见最近任务结果")
         active.forEachIndexed { i, item ->
             AutomationRuntime.report(context, item, serviceMessage(e), meter.summary().takeIf { i == 0 }, true)
         }
@@ -236,7 +253,7 @@ private suspend fun runTask(context: Context, id: String) {
     val item = original.queue.firstOrNull { it.id == id } ?: return
     val settings = original.settings
     if (!settings.enabled || item.phase == MessagePhase.INBOX) return
-    if (item.receivedAt < System.currentTimeMillis() - DAY) {
+    if (item.receivedAt < System.currentTimeMillis() - notificationRetentionMs) {
         AutomationRuntime.report(context, item, "消息已超过 24 小时，请查看目标应用", item.classifierUsage, true)
         return
     }
@@ -346,6 +363,8 @@ private suspend fun automationModel(context: Context, settings: AutomationSettin
     val profile = services.store.preferences().profiles.firstOrNull { it.id == settings.profileId }
         ?: throw ServiceError("自动任务的 API 配置已删除")
     val key = services.store.secret("model.${profile.id}")
+    if (key.isBlank() || profile.base.isBlank())
+        throw ServiceError("自动任务模型的地址或密钥未配置，请在自动任务中选择已配置的模型连接")
     return ModelConfig(profile.provider, profile.base, key, model, requestUsage = profile.streamUsage, onUsage = meter::record)
 }
 
