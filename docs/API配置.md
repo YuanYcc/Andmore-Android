@@ -45,7 +45,7 @@ ChatGPT 账号、模型配置和 API Key 存入同一个由 Android Keystore 保
 | 抖音 | 开放平台访问令牌，含 `video.search` 授权，关键词按平台规则登记 | 服务拒绝或无令牌时，提供官方搜索入口和原因 |
 | Gmail | 有 `https://www.googleapis.com/auth/gmail.readonly` 权限的用户 OAuth 访问令牌 | 填写短期访问令牌。到期后手动替换。进行只读搜索，最多读取 5 封邮件的主题、发件人、时间和服务返回的摘要 |
 
-在「设置 → 插件 → Web Search」选择主供应商，分别保存两家的 HTTPS 地址和密钥。点击供应商旁的「测试连接」会直接向它发起一笔搜索，显示结果数量或错误。启用自动切换时，主供应商缺配置、超时、请求失败或返回无效格式会用已配置的另一家重试，查询词也会发给它。有效的零结果直接返回。旧版已有的 Brave 地址和密钥会沿用。 [Parallel Search API](https://docs.parallel.ai/search/search-quickstart)
+在「设置 → 插件 → Web Search」选择主供应商，主供应商的地址和密钥会直接显示在选择按钮下方。默认地址已填好，也可自定义；另一家的设置在「配置备用供应商」。点击供应商旁的「测试连接」会直接向它发起一笔搜索，显示结果数量或错误。启用自动切换时，主供应商缺配置、超时、请求失败或返回无效格式会用已配置的另一家重试，查询词也会发给它。有效的零结果直接返回。旧版已有的 Brave 地址和密钥会沿用。 [Parallel Search API](https://docs.parallel.ai/search/search-quickstart)
 
 [Google Places](https://developers.google.com/maps/documentation/places/web-service/text-search) · [Google Maps Static](https://developers.google.com/maps/documentation/maps-static/start) · [高德 Web 服务](https://lbs.amap.com/api/webservice/summary/) · [Steam Web API](https://partner.steamgames.com/doc/webapi/IPlayerService) · [YouTube Search](https://developers.google.com/youtube/v3/docs/search/list) · [Twitch API](https://dev.twitch.tv/docs/api/get-started/) · [Brave Web Search](https://api-dashboard.search.brave.com/api-reference/web/search/get)
 

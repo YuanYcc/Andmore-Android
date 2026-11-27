@@ -350,31 +350,42 @@ private fun PluginSettings(state: UiState, vm: AndmoreViewModel, activity: MainA
 @Composable
 private fun SearchSettings(state: UiState, vm: AndmoreViewModel) {
     val prefs = state.preferences
+    val primary = prefs.searchProvider
+    val backup = primary.other
+    var showBackup by rememberSaveable(primary) { mutableStateOf(false) }
     Text("主搜索供应商", style = MaterialTheme.typography.titleSmall)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SearchProvider.entries.forEach { provider ->
-            FilterChip(prefs.searchProvider == provider,
+            FilterChip(primary == provider,
                 { vm.updatePreferences { it.copy(searchProvider = provider) } }, { Text(provider.label) })
         }
     }
+    key(primary) { SearchProviderSettings(primary, state, vm) }
+    HorizontalDivider()
     ToggleRow("搜索失败时自动切换", "主查询失败时，将同一搜索词发给已配置的备用供应商。",
         prefs.searchFallback) { enabled -> vm.updatePreferences { it.copy(searchFallback = enabled) } }
-    SearchProvider.entries.forEach { provider ->
-        key(provider) { SearchProviderSettings(provider, state, vm) }
+    val backupStatus = if (backup.keyId in state.configured && prefs.searchAddress(backup).isNotBlank()) "已配置" else "未配置"
+    PanelLink(if (showBackup) "收起备用配置" else "配置备用供应商", "${backup.label} · $backupStatus") {
+        showBackup = !showBackup
     }
+    if (showBackup) key(backup) { SearchProviderSettings(backup, state, vm) }
 }
 
 @Composable
 private fun SearchProviderSettings(provider: SearchProvider, state: UiState, vm: AndmoreViewModel) {
     val saved = state.preferences.searchAddress(provider)
-    var address by rememberSaveable(saved) { mutableStateOf(saved) }
+    var address by rememberSaveable(saved) { mutableStateOf(saved.ifBlank { provider.defaultAddress }) }
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val hasKey = provider.keyId in state.configured
     HorizontalDivider()
-    Text(provider.label, style = MaterialTheme.typography.titleSmall)
-    OutlinedTextField(address, { address = it }, label = { Text("HTTPS 搜索 API 地址") },
-        placeholder = { Text(provider.defaultAddress) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    Text("${provider.label} 配置", style = MaterialTheme.typography.titleSmall)
+    OutlinedTextField(address, { address = it.filterNot(Char::isISOControl) }, label = { Text("${provider.label} API 地址") },
+        placeholder = { Text(provider.defaultAddress) }, modifier = Modifier.fillMaxWidth(), maxLines = 2,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+    if (address != provider.defaultAddress) {
+        TextButton(onClick = { address = provider.defaultAddress }) { Text("填入默认地址") }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         TextButton(enabled = address.trim() != saved, onClick = {
             runCatching { Http.endpoint(address.trim()) }.onSuccess {
