@@ -29,7 +29,8 @@ data class Turn(
     val cards: List<ResultCard> = emptyList(),
     val usage: UsageSummary? = null,
     val failure: String? = null,
-    val errorId: String? = null
+    val errorId: String? = null,
+    val historyProtected: Boolean = false
 )
 
 @Serializable
@@ -191,7 +192,7 @@ class LocalStore(context: Context) {
         if (trimmed.isEmpty()) values.remove("key.$name") else values["key.$name"] = trimmed
     }
     fun conversations() = read("history")?.let { json.decodeFromString<List<Conversation>>(it) }.orEmpty()
-    fun saveConversations(value: List<Conversation>) = write("history", json.encodeToString(value.take(60)))
+    fun saveConversations(value: List<Conversation>) = write("history", json.encodeToString(value))
     fun memories() = read("memories")?.let { json.decodeFromString<List<Memory>>(it) }.orEmpty()
     fun saveMemories(value: List<Memory>) = write("memories", json.encodeToString(value))
 

@@ -93,6 +93,17 @@ internal fun UiState.switchTemporary(): UiState = if (busy) this else copy(
     cards = emptyList()
 )
 
+internal fun UiState.historyWith(conversation: Conversation): List<Conversation> {
+    if (privateMode) return history
+    val saved = conversation.copy(turns = conversation.turns.map { turn ->
+        if (!turn.historyProtected) turn else turn.copy(
+            text = if (turn.role == "user") "敏感输入已省略" else "敏感结果已省略",
+            cards = emptyList(), failure = null
+        )
+    })
+    return listOf(saved) + history.filterNot { it.id == saved.id }
+}
+
 val plugins = listOf(
     Plugin("maps", "地图与附近", "Google Maps 与高德地图可独立配置",
         listOf("google_maps" to "Google Maps API Key", "amap" to "高德 Web 服务 Key")),
@@ -364,7 +375,6 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                                              config: ModelConfig, options: PhoneTaskOptions): ToolResult = withContext(Dispatchers.Main.immediate) {
         try {
             val requested = goal.trim().take(800).ifBlank { throw ControlFailure("task_empty", "请明确在目标 App 中执行的任务") }
-            setPrivate()
             val targets = availableControlTargets()
             val target = selectPhoneApp(app, targets, ControlTarget::pkg, ControlTarget::title)
             val task = if (target.pkg == hiddifyPackage && options.expandMainlandApps) {
@@ -544,13 +554,6 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         if (state.value.conversation.id == id) newChat()
         val next = state.value.history.filterNot { it.id == id }
         mutable.update { it.copy(history = next) }
-        writes.trySend { store.saveConversations(next) }
-    }
-
-    fun setPrivate() {
-        if (state.value.privateMode) return
-        val next = state.value.history.filterNot { it.id == state.value.conversation.id }
-        mutable.update { it.copy(privateMode = true, history = next) }
         writes.trySend { store.saveConversations(next) }
     }
 
@@ -771,9 +774,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         ++imageSequence
         val input = text.trim().ifBlank { "请说明这张图片中可见的内容" }.take(8_000)
         val attachment = previous.attachment
-        // 只把最终对话写入历史。工具启动前即切换到临时会话，防止异常造成敏感内容残留。
-        if (attachment != null || looksSensitive(input)) setPrivate()
-        val latest = previous.conversation.copy(turns = previous.conversation.turns + Turn(role = "user", text = input),
+        val protectedInput = attachment != null || looksSensitive(input)
+        val latest = previous.conversation.copy(turns = previous.conversation.turns +
+            Turn(role = "user", text = input, historyProtected = protectedInput),
             updated = System.currentTimeMillis())
         mutable.update { it.copy(conversation = latest, busy = true, runningTools = emptyList(), streaming = "",
             cards = emptyList(), attachment = null, error = null) }
@@ -785,6 +788,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         var explicitlyIncomplete: String? = null
         var deviceResult: ToolResult? = null
         var otherToolUsed = false
+        var protectReply = protectedInput
         turnProvider = previous.profile.provider
         turnJob = viewModelScope.launch {
             try {
@@ -793,7 +797,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
                 val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http, phoneRequest = input)
                 val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
-                    if (prefs.recall && !state.value.privateMode)
+                    if (prefs.recall && !previous.privateMode && !protectedInput)
                         recall(input, previous.history, previous.conversation.id) else emptyList() else emptyList()
                 val messages = previous.conversation.turns.takeLast(18).dropWhile { it.role != "user" }
                     .map { Message(it.role, it.text) } + Message("user", input, attachment)
@@ -811,7 +815,8 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                         explicitlyIncomplete = result.data.str("task")
                     if (result?.error != null) failures[label] = result.error
                     else if (result != null) failures.remove(label)
-                    if (result?.sensitive == true || result == null && label in privateTools) setPrivate()
+                    if (label in privateTools || result?.sensitive == true && label !in historyReceiptTools)
+                        protectReply = true
                     result?.cards.orEmpty().take(18).forEach { card ->
                         val key = "${card.kind}:${card.url}:${card.title}"
                         if (allCards.size < 40 || key in allCards) allCards[key] = card
@@ -836,7 +841,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                     val deviceText = verified.ifBlank { deviceResult?.error.orEmpty() }
                     val textResult = if (!otherToolUsed && deviceText.isNotBlank()) deviceText else
                         answer.toString().ifBlank { failures.values.joinToString("\n").ifBlank { deviceText } }
-                    finishTurn(textResult, allCards.values.toList(), meter.summary(), failure, deviceResult?.data?.str("error_id"))
+                    finishTurn(textResult, allCards.values.toList(), meter.summary(), failure, protectReply, deviceResult?.data?.str("error_id"))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -849,25 +854,25 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                     val textResult = if (!otherToolUsed && deviceText.isNotBlank()) deviceText else
                         listOf(answer.toString().trim(), deviceText, serviceMessage(e)).filter(String::isNotBlank).joinToString("\n\n")
                     finishTurn(textResult, allCards.values.toList(), meter.summary(), incompleteLine(input).takeUnless { done },
-                        deviceResult?.data?.str("error_id"))
+                        protectReply, deviceResult?.data?.str("error_id"))
                 }
             }
         }
     }
 
-    private fun finishTurn(answer: String, cards: List<ResultCard>, usage: UsageSummary?, failure: String?, errorId: String? = null) {
+    private fun finishTurn(answer: String, cards: List<ResultCard>, usage: UsageSummary?, failure: String?,
+                           protectReply: Boolean, errorId: String? = null) {
         val s = state.value
         val value = s.conversation.copy(turns = s.conversation.turns +
             Turn(role = "assistant", text = answer.ifBlank { if (cards.isNotEmpty()) "查询结果见下方卡片" else "模型未返回可读回复" },
-                cards = cards, usage = usage, failure = failure, errorId = errorId?.takeIf(String::isNotBlank)),
+                cards = cards, usage = usage, failure = failure, errorId = errorId?.takeIf(String::isNotBlank),
+                historyProtected = protectReply || looksSensitive(answer)),
             updated = System.currentTimeMillis())
-        val privateMode = s.privateMode || looksSensitive(answer)
-        val history = if (privateMode) s.history.filterNot { it.id == value.id }
-        else (listOf(value.copy(turns = value.turns.takeLast(50))) + s.history.filterNot { it.id == value.id }).take(60)
-        mutable.update { it.copy(conversation = value, history = history, privateMode = privateMode,
+        val history = s.historyWith(value)
+        mutable.update { it.copy(conversation = value, history = history,
             busy = false, streaming = "", cards = emptyList(), error = null,
             runningTools = if (failure == null) it.runningTools else emptyList()) }
-        writes.trySend { store.saveConversations(history) }
+        if (!s.privateMode) writes.trySend { store.saveConversations(history) }
     }
 
     fun cancelTurn() {
@@ -964,7 +969,8 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     ).containsMatchIn(text)
 
     private companion object {
-        val privateTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "保存 TXT 文件", "列出共享文件", "读取共享文本", "移动共享文件", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
+        val historyReceiptTools = setOf("保存 TXT 文件", "移动共享文件")
+        val privateTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "列出共享文件", "读取共享文本", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
             "分析已授权画面", "查询附近生活服务", "读取已关联游戏库", "读取商家详情")
     }
 }
