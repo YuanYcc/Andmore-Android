@@ -56,6 +56,7 @@ data class UiState(
     val phonePrompt: PhoneControlConfirmation? = null,
     val locationAllowed: Boolean = false,
     val notificationsAllowed: Boolean = false,
+    val sharedFilesAllowed: Boolean = false,
     val automationNotificationAccess: Boolean = false,
     val accessibility: AccessibilityStatus = AccessibilityStatus.OFF,
     val screenAnswer: String = "",
@@ -200,6 +201,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         val notices = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         mutable.update { it.copy(locationAllowed = location, notificationsAllowed = notices,
+            sharedFilesAllowed = android.os.Environment.isExternalStorageManager(),
             automationNotificationAccess = MessageNotifications.accessGranted(context)) }
         refreshAccessibility()
     }
@@ -962,7 +964,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     ).containsMatchIn(text)
 
     private companion object {
-        val privateTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "保存 TXT 文件", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
+        val privateTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "保存 TXT 文件", "列出共享文件", "读取共享文本", "移动共享文件", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
             "分析已授权画面", "查询附近生活服务", "读取已关联游戏库", "读取商家详情")
     }
 }

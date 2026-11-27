@@ -16,6 +16,7 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.provider.Settings
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
@@ -39,7 +40,6 @@ class MainActivity : ComponentActivity(), DeviceActions {
     private var pendingLocation: CompletableDeferred<Boolean>? = null
     private var pendingScreen: CompletableDeferred<Boolean>? = null
     private var pendingLink: CompletableDeferred<Boolean>? = null
-    private var pendingCreateDocument: CompletableDeferred<Uri?>? = null
     private var pendingDocument: CompletableDeferred<Uri?>? = null
     private var continuousRequested = false
     private var projectionStarting = false
@@ -50,9 +50,6 @@ class MainActivity : ComponentActivity(), DeviceActions {
     }
     private val notificationLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         vm.refreshPermissions()
-    }
-    private val createDocumentLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
-        pendingCreateDocument?.complete(it)
     }
     private val documentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
         pendingDocument?.complete(it)
@@ -97,7 +94,6 @@ class MainActivity : ComponentActivity(), DeviceActions {
         pendingScreen?.complete(false)
         pendingLink?.complete(false)
         pendingDocument?.complete(null)
-        pendingCreateDocument?.complete(null)
         super.onDestroy()
     }
 
@@ -152,6 +148,14 @@ class MainActivity : ComponentActivity(), DeviceActions {
 
     fun openSettings() {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
+
+    fun manageSharedFiles() {
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (_: ActivityNotFoundException) {
+            openSystemSetting(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        }
     }
 
     fun allowLocation() {
@@ -258,38 +262,30 @@ class MainActivity : ComponentActivity(), DeviceActions {
     override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig, options: PhoneTaskOptions): ToolResult =
         vm.runChatPhoneControl(this, app, task, model, options)
 
-    override suspend fun createTextDocument(name: String, contents: String): String {
-        val title = name.trim().ifBlank { "测试.txt" }.let { if (it.endsWith(".txt", ignoreCase = true)) it else "$it.txt" }
-        if (title.length > 120 || title.any { it.isISOControl() || it in "/\\:*?\"<>|" })
-            throw ServiceError("请使用普通 TXT 文件名，不能包含目录或特殊字符")
-        if (contents.isBlank()) throw ServiceError("请提供要写入 TXT 的文字")
-        val picked = withContext(Dispatchers.Main.immediate) {
-            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-                throw ServiceError("请先返回 Andmore AI 保存文本文件")
-            if (pendingCreateDocument?.isActive == true) throw ServiceError("正在等待选择保存位置")
-            val waiter = CompletableDeferred<Uri?>()
-            pendingCreateDocument = waiter
-            try {
-                createDocumentLauncher.launch(title)
-                withTimeoutOrNull(55_000) { waiter.await() } ?: throw ServiceError("未保存 TXT，已取消或超时")
-            } catch (_: ActivityNotFoundException) {
-                throw ServiceError("此设备没有可用的文件保存界面")
-            } finally {
-                waiter.cancel()
-                pendingCreateDocument = null
-            }
-        }
-        return withContext(Dispatchers.IO) {
-            if (picked.scheme != "content") throw ServiceError("系统没有返回授权写入的文件")
-            // 系统只授权写入用户刚确认创建的文件。
-            contentResolver.openOutputStream(picked, "w")?.use { it.write(contents.toByteArray(Charsets.UTF_8)) }
-                ?: throw ServiceError("无法写入所选位置")
-            runCatching {
-                contentResolver.query(picked, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
-            }.getOrNull() ?: title
+    private suspend fun <T> withSharedFiles(operation: SharedFiles.() -> T): T = withContext(Dispatchers.IO) {
+        if (!Environment.isExternalStorageManager())
+            throw ServiceError("请先在 Andmore 的「设置 → 手机权限 → 管理所有文件」授权")
+        try {
+            @Suppress("DEPRECATION")
+            SharedFiles(Environment.getExternalStorageDirectory()).operation()
+        } catch (_: SecurityException) {
+            throw ServiceError("系统拒绝访问该文件，请检查文件权限")
+        } catch (_: java.io.IOException) {
+            throw ServiceError("文件操作失败，请检查路径、存储空间或文件是否仍存在")
         }
     }
+
+    override suspend fun createTextDocument(name: String, contents: String): String =
+        withSharedFiles { createText(name, contents) }
+
+    override suspend fun listSharedFiles(path: String, filter: String): SharedFileListing =
+        withSharedFiles { list(path, filter) }
+
+    override suspend fun readSharedText(path: String): UserDocument =
+        withSharedFiles { readText(path) }
+
+    override suspend fun moveSharedFile(source: String, destination: String): String =
+        withSharedFiles { move(source, destination) }
 
     override suspend fun readUserDocument(): UserDocument {
         val picked = withContext(Dispatchers.Main.immediate) {
