@@ -287,9 +287,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun approveAutomation(id: String, edited: String) {
+    fun editPendingAutomation(id: String, edited: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            serviceAttempt { AutomationRuntime.approve(context, id, edited) }
+            serviceAttempt { AutomationRuntime.editPendingMessage(context, id, edited) }
                 .onFailure { notice(serviceMessage(it)) }
         }
     }

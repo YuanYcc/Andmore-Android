@@ -64,7 +64,7 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     val defaultCount = contactNames(settings.contacts).size
     val customized = settings.apps.count { it in settings.appContacts }
 
-    ControlHeader("重要消息", "本机先按名单筛选，再由 Luna 判断消息是否重要。", Icons.Outlined.FilterAlt)
+    ControlHeader("重要消息", "选中 App 的通知到期后，自动交给 Luna 判断。", Icons.Outlined.FilterAlt)
 
     ControlSection("后台监听") {
         Text(active?.let { "当前执行 · ${it.name}" } ?: if (state.settings.enabled) "规则已启用" else "规则已暂停",
@@ -102,26 +102,25 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     }
     if (showConversation) AutomationConversationSheet(vm) { showConversation = false }
 
-    ControlSection("初筛名单") {
+    ControlSection("通知来源与联系人") {
         PanelLink("选择通知来源", chosenDescription) { showApps = true }
         HorizontalDivider()
         OutlinedTextField(settings.contacts, { settings = settings.copy(contacts = it.take(3000)) },
-            label = { Text("默认联系人，每行一个") }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
-        Text(if (defaultCount == 0) "默认接收所选 App 的所有发件人" else "默认匹配 $defaultCount 位联系人",
+            label = { Text("默认联系人参考名单，每行一个") }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
+        Text(if (defaultCount == 0) "所选 App 的通知会自动初筛" else "$defaultCount 位联系人供 Luna 参考及校验自动回复权限",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         PanelLink("为单个 App 设置联系人", if (customized == 0) "各 App 默认使用上面的名单"
             else "$customized 个 App 使用独立名单", settings.apps.isNotEmpty()) { showScopes = true }
     }
 
     ControlSection("提交与执行") {
-        PanelToggle("先编辑或确认，再提交给 AI", settings.review) { settings = settings.copy(review = it) }
         OutlinedTextField(triageMinutes, { raw ->
             triageMinutes = raw.filter(Char::isDigit).take(4)
             triageMinutes.toIntOrNull()?.takeIf { it in triageIntervalRange }?.let {
                 settings = settings.copy(triageIntervalMinutes = it)
             }
         }, label = { Text("自动初筛间隔（分钟）") },
-            supportingText = { Text(if (validTriageMinutes) "关闭逐条确认后，下一批通知按此间隔合并初筛"
+            supportingText = { Text(if (validTriageMinutes) "通知会按此间隔合并，并自动交给 Luna"
                 else "请输入 1 到 1439 分钟") },
             isError = !validTriageMinutes, modifier = Modifier.fillMaxWidth(), singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -234,7 +233,7 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
 }
 
 private enum class ContactScope(val label: String) {
-    DEFAULT("跟随默认名单"), ALL("此 App 的所有发件人"), NAMED("只匹配下面的联系人")
+    DEFAULT("跟随默认名单"), ALL("此 App 不指定联系人"), NAMED("为此 App 设置单独名单")
 }
 
 @Composable
@@ -286,7 +285,7 @@ private fun EditableNotification(item: IncomingMessage, settings: AutomationSett
                 modifier = Modifier.fillMaxWidth(), maxLines = 5)
             Text(settings.textForModel(item.copy(body = body)), style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { vm.approveAutomation(item.id, body) }) { Text("提交给 AI") }
+                TextButton(enabled = body != item.body, onClick = { vm.editPendingAutomation(item.id, body) }) { Text("保存编辑") }
                 TextButton(onClick = { vm.discardAutomation(item.id) }) { Text("忽略") }
             }
         }
@@ -317,7 +316,6 @@ private fun AutomationCountdown(
         left != null -> "下一批初筛 ${left / 60} 分 ${(left % 60).toString().padStart(2, '0')} 秒"
         !connected && binding == NotificationBinding.TIMED_OUT -> "通知监听连接超时"
         !connected -> "等待 Android 连接监听"
-        state.settings.review -> "等待通知或逐条确认"
         else -> "等待符合名单的新通知"
     }
     Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)

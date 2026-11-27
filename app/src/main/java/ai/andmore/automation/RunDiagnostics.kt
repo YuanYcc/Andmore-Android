@@ -41,7 +41,7 @@ internal object RunDiagnostics {
             appendLine("通知监听连接 ${MessageNotifications.connections.value} | 重连状态 ${MessageNotifications.bindingStatus.value}")
             val automation = AutomationRuntime.read(context)
             appendLine("重要消息启用 ${automation.settings.enabled} | 微信来源 ${"com.tencent.mm" in automation.settings.apps}" +
-                " | 逐条确认 ${automation.settings.review} | 初筛间隔 ${automation.settings.triageIntervalMinutes} 分钟")
+                " | 自动初筛间隔 ${automation.settings.triageIntervalMinutes} 分钟")
             appendLine("待处理 ${automation.queue.size} | 最近留痕 ${automation.traces.size}")
             appendLine()
             appendLine("应用事件（最近 200 条）")

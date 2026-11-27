@@ -17,7 +17,7 @@ class NotificationControlFlowTest {
     }
 
     @Test
-    fun sourceAndPerAppContactsFilterBeforeClassification() {
+    fun appSelectionAndPerAppReplyContactsStayIndependent() {
         val inherited = "examples.inherited"
         val special = "examples.custom"
         val unrestricted = "examples.all"
@@ -26,13 +26,13 @@ class NotificationControlFlowTest {
             appContacts = mapOf(special to listOf("小王"), unrestricted to emptyList()))
         assertTrue(settings.acceptsApp(special))
         assertFalse(settings.acceptsApp("examples.unselected"))
-        assertFalse(settings.accepts("examples.unselected", "小李"))
-        assertTrue(settings.accepts(inherited, "小李"))
-        assertFalse(settings.accepts(special, "小李"))
-        assertTrue(settings.accepts(special, "小王"))
-        assertTrue(settings.accepts(unrestricted, "自由"))
-        assertFalse(settings.copy(enabled = false).accepts(special, "小王"))
         fun item(pkg: String, sender: String) = IncomingMessage("id", "key", pkg, sender, "正文", 1L)
+        assertTrue(settings.matchesNamedContact(item(inherited, "小李")))
+        assertFalse(settings.matchesNamedContact(item(special, "小李")))
+        assertTrue(settings.matchesNamedContact(item(special, "小王")))
+        assertFalse(settings.matchesNamedContact(item(unrestricted, "自由")))
+        assertFalse(settings.copy(enabled = false).acceptsApp(special))
+        assertFalse(settings.replyAllowed(item("examples.unselected", "小李")))
         assertTrue(settings.replyAllowed(item(special, "小王")))
         assertFalse(settings.replyAllowed(item(unrestricted, "自由")))
         assertFalse(settings.replyAllowed(item(special, "小王").copy(group = true)))
@@ -43,7 +43,8 @@ class NotificationControlFlowTest {
     @Test
     fun oldSettingsAndNewAppLabelRemainReadable() {
         val legacy = json.decodeFromString<AutomationSettings>("""{"enabled":true,"apps":["examples.old"],"contacts":"老朋友"}""")
-        assertTrue(legacy.accepts("examples.old", "老朋友"))
+        assertTrue(legacy.acceptsApp("examples.old"))
+        assertEquals(setOf("老朋友"), legacy.namedContacts("examples.old"))
         assertTrue(legacy.appContacts.isEmpty())
         val notice = IncomingMessage("id", "key", "examples.old", "老朋友", "正文", 0, sourceTitle = "本地应用")
         assertTrue(legacy.textForModel(notice).contains("本地应用"))
