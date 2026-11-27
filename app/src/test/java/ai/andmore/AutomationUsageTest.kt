@@ -9,6 +9,20 @@ class AutomationUsageTest {
     private val message = IncomingMessage("notice", "android-key", "com.tencent.mm", "小林", "订单 ABC，晚上九点见", 1)
 
     @Test
+    fun automaticMessagesShareTheBatchDeadlineAndUseNewIntervalForNextBatch() {
+        val old = json.decodeFromString<AutomationSettings>("""{"review":false}""")
+        val start = 60_000L
+        val deadline = start + 5 * 60_000L
+        assertEquals(deadline, old.inboxDeadline(start, emptyList()))
+        val pending = listOf(message.copy(receivedAt = start, approveAt = deadline))
+        val custom = old.copy(triageIntervalMinutes = 10)
+        assertEquals(deadline, custom.inboxDeadline(start + 60_000, pending))
+        assertEquals(deadline + 10 * 60_000L, custom.inboxDeadline(deadline, pending))
+        assertNull(custom.copy(review = true).inboxDeadline(start, pending))
+        assertEquals(start + 10 * 60_000L, custom.inboxDeadline(start, pending.map { it.copy(edited = true) }))
+    }
+
+    @Test
     fun sparseOrUnknownClassificationKeepsMessagesAndOnlyApprovedReasonsReject() {
         val sales = message.copy(id = "sale")
         val carrierProblem = message.copy(id = "carrier")

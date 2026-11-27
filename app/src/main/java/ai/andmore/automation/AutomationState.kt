@@ -4,6 +4,8 @@ import ai.andmore.agent.UsageSummary
 import ai.andmore.agent.incompleteLine
 import kotlinx.serialization.Serializable
 
+internal val triageIntervalRange = 1..1439
+
 @Serializable
 data class AutomationSettings(
     val enabled: Boolean = false,
@@ -24,8 +26,20 @@ data class AutomationSettings(
     val sol: String = "gpt-6.2-sol",
     val astra: String = "gpt-6.2-astra",
     // 缺少包名时继承默认名单，显式空名单表示此 App 的所有发件人。
-    val appContacts: Map<String, List<String>> = emptyMap()
+    val appContacts: Map<String, List<String>> = emptyMap(),
+    val triageIntervalMinutes: Int = 5
 ) {
+    internal val triageIntervalMillis get() = triageIntervalMinutes.coerceIn(triageIntervalRange) * 60_000L
+
+    internal fun inboxDeadline(now: Long, pending: List<IncomingMessage>): Long? {
+        if (review) return null
+        // 同一个等待窗口内的新消息共用首条消息的截止时间。
+        return pending.asSequence()
+            .filter { it.phase == MessagePhase.INBOX && !it.edited }
+            .mapNotNull { it.approveAt }.filter { it > now }.minOrNull()
+            ?: now + triageIntervalMillis
+    }
+
     fun namedContacts(pkg: String): Set<String> =
         appContacts[pkg]?.toSet() ?: contactNames(contacts).toSet()
     fun canReplyToNamedContacts() = apps.any { namedContacts(it).isNotEmpty() }
