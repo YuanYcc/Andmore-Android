@@ -6,6 +6,8 @@ import ai.andmore.tools.DailyPlatforms
 import ai.andmore.tools.WebSearch
 import ai.andmore.tools.SearchProvider
 import ai.andmore.tools.SearchConnection
+import ai.andmore.tools.searchAddress
+import ai.andmore.store.Preferences
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -34,6 +36,20 @@ class StreamingTest {
                 .sslSocketFactory(client.sslSocketFactory(), client.trustManager).build())
             block(web, http)
         }
+    }
+
+    @Test
+    fun searchProviderSelectionResolvesTheProvidersOwnStoredOrDefaultAddress() {
+        val oldPreferences = json.decodeFromString<Preferences>(
+            """{"searchBase":"https://example.test/brave"}"""
+        )
+        val parallel = oldPreferences.copy(searchProvider = SearchProvider.PARALLEL)
+        assertEquals("https://api.parallel.ai/v1/search", parallel.searchAddress(parallel.searchProvider))
+        assertEquals("https://example.test/brave", parallel.searchAddress(parallel.searchProvider.other))
+        val custom = parallel.copy(parallelSearchBase = "https://example.test/parallel")
+        val brave = custom.copy(searchProvider = SearchProvider.BRAVE)
+        assertEquals("https://example.test/brave", brave.searchAddress(brave.searchProvider))
+        assertEquals("https://example.test/parallel", brave.searchAddress(brave.searchProvider.other))
     }
 
     @Test
