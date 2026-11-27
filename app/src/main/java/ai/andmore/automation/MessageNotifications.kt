@@ -55,8 +55,8 @@ class MessageNotifications : NotificationListenerService() {
         }
     }
 
-    override fun onBind(intent: Intent): IBinder = super.onBind(intent).also {
-        if (intent.action == SERVICE_INTERFACE) {
+    override fun onBind(intent: Intent): IBinder? = super.onBind(intent).also { binder ->
+        if (binder != null && intent.action == SERVICE_INTERFACE) {
             boundService = this
             if (listener !== this) binding.value = NotificationBinding.WAITING_CALLBACK
             RunDiagnostics.record(this, "通知监听 Android 已调用 onBind")
