@@ -99,17 +99,14 @@ internal object AutomationRuntime {
         state.queue.filter { it.phase != MessagePhase.INBOX }.forEach { enqueueTask(context, it) }
     }
 
-    fun approvals(context: Context, tail: Boolean = false, waitForTask: Boolean = false) {
-        val state = read(context)
-        kickInbox(context, state, tail, if (waitForTask) state.settings.triageIntervalMillis else 0)
-    }
+    fun approvals(context: Context, tail: Boolean = false) = kickInbox(context, read(context), tail)
 
-    private fun kickInbox(context: Context, state: AutomationState, tail: Boolean = false, minimumDelay: Long = 0) {
+    private fun kickInbox(context: Context, state: AutomationState, tail: Boolean = false) {
         val now = System.currentTimeMillis()
         val next = state.queue.filter { it.phase == MessagePhase.INBOX && it.receivedAt >= now - DAY }
             .mapNotNull { it.approveAt }.minOrNull() ?: return
         if (!state.settings.enabled) return
-        val delay = (next - now).coerceAtLeast(maxOf(minimumDelay, if (tail) 1_500L else 0L))
+        val delay = (next - now).coerceAtLeast(if (tail) 1_500L else 0L)
         val request = OneTimeWorkRequestBuilder<InboxWorker>()
             .setInitialDelay(delay, TimeUnit.MILLISECONDS).addTag(TAG).build()
         WorkManager.getInstance(context).enqueueUniqueWork(INBOX,
@@ -148,11 +145,8 @@ internal object AutomationRuntime {
 
 class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        if (!AutomationRuntime.execution.tryLock()) {
-            // 当前任务仍在运行，本轮不读取消息也不发起模型请求。
-            AutomationRuntime.approvals(applicationContext, tail = true, waitForTask = true)
-            return@withContext Result.success()
-        }
+        // 等当前任务收尾后再初筛。等待期间不读取消息、不调用模型。
+        AutomationRuntime.execution.lock()
         try {
             AutomationRuntime.setTier(Tier.LUNA)
             classify(applicationContext)
