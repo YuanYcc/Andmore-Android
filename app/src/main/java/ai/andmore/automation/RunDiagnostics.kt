@@ -38,7 +38,7 @@ internal object RunDiagnostics {
             appendLine("首次记录 ${Instant.ofEpochMilli(first)}")
             appendLine("当前无障碍 ${readAccessibilityStatus(context)}")
             appendLine("通知读取授权 ${MessageNotifications.accessGranted(context)}")
-            appendLine("通知监听连接 ${MessageNotifications.connections.value}")
+            appendLine("通知监听连接 ${MessageNotifications.connections.value} | 重连状态 ${MessageNotifications.bindingStatus.value}")
             val automation = AutomationRuntime.read(context)
             appendLine("重要消息启用 ${automation.settings.enabled} | 微信来源 ${"com.tencent.mm" in automation.settings.apps}" +
                 " | 逐条确认 ${automation.settings.review} | 初筛间隔 ${automation.settings.triageIntervalMinutes} 分钟")
