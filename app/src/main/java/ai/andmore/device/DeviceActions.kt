@@ -11,6 +11,9 @@ interface DeviceActions {
     suspend fun screenshot(): Picture
     suspend fun shareToWeChat(text: String): String = throw ServiceError("当前设备无法打开微信分享")
     suspend fun createTextDocument(name: String, contents: String): String = throw ServiceError("当前设备无法新建文本文件")
+    suspend fun listSharedFiles(path: String, filter: String): SharedFileListing = throw ServiceError("当前设备无法列出共享文件")
+    suspend fun readSharedText(path: String): UserDocument = throw ServiceError("当前设备无法直接读取共享文件")
+    suspend fun moveSharedFile(source: String, destination: String): String = throw ServiceError("当前设备无法移动共享文件")
     suspend fun readUserDocument(): UserDocument = throw ServiceError("当前设备无法选择文件")
     suspend fun openVpnSettings(): String = throw ServiceError("当前设备无法打开 VPN 设置")
     suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig, options: PhoneTaskOptions): ToolResult =

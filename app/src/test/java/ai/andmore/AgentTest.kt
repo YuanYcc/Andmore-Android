@@ -86,7 +86,7 @@ class AgentTest {
                 }
         }
         val tools = Toolset(device, ServiceConfig(Preferences(), emptyMap()), config, model, Http()).tools()
-        assertEquals(26, tools.size)
+        assertEquals(29, tools.size)
         assertEquals(tools.size, tools.map { it.name }.distinct().size)
         assertTrue(tools.all { it.description.isNotBlank() && it.source.isNotBlank() && it.timeoutMs > 0 })
         Agent(tools, model).reply(config, listOf(Message("user", "请求权限")), emptyList(), {}, { _, _, _ -> })

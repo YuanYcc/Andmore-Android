@@ -457,6 +457,14 @@ private fun PermissionSettings(state: UiState, activity: MainActivity) {
         Text("图片选择", style = MaterialTheme.typography.titleMedium)
         Text("系统照片选择器只提供你主动选择的图片。")
     }
+    SectionBox {
+        Text("管理所有文件", style = MaterialTheme.typography.titleMedium)
+        StatusText(if (state.sharedFilesAllowed) "已授权" else "未授权")
+        Text("允许 Andmore 按你的请求直接读取、保存和整理共享存储里的文件。读取的文本可能交给当前模型处理。")
+        OutlinedButton(onClick = activity::manageSharedFiles) {
+            Text(if (state.sharedFilesAllowed) "管理文件权限" else "授权管理所有文件")
+        }
+    }
     TextButton(onClick = activity::openSettings) { Text("打开 Android 应用权限设置") }
 }
 
