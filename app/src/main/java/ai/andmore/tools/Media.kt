@@ -5,24 +5,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonObject
 
-class WebSearch(private val http: Http, private val key: String, private val base: String) {
-    val configured get() = key.isNotBlank() && base.isNotBlank()
-
-    suspend fun search(query: String, freshness: String? = null): List<ResultCard> {
-        if (!configured) throw ServiceError("Web Search 未配置，请填写 Brave Search API Key 和地址")
-        val raw = http.get(base, "q" to query, "count" to "8", "freshness" to freshness,
-            "text_decorations" to "0", headers = mapOf("X-Subscription-Token" to key, "Accept" to "application/json"))
-        if (raw["query"] == null && raw["web"] == null) throw ServiceError("Web Search 返回格式与 Brave Search 不兼容")
-        return raw["web"].fields()["results"].items().mapNotNull { item ->
-            val doc = item.fields()
-            val url = doc.str("url").takeIf(String::isNotBlank)?.let { runCatching { Http.endpoint(it).toString() }.getOrNull() }
-                ?: return@mapNotNull null
-            val title = clean(doc.str("title")).takeIf(String::isNotBlank) ?: return@mapNotNull null
-            ResultCard(Kind.WEB, title, "Brave Search", url, doc.str("age"), detail = clean(doc.str("description")).take(350))
-        }
-    }
-}
-
 data class MediaQuery(val query: String, val platform: String, val game: String, val channel: String,
                       val excludes: String, val spoilers: Boolean)
 
@@ -139,11 +121,11 @@ class Media(
     private suspend fun bilibili(q: MediaQuery, live: Boolean): List<ResultCard> {
         val fallback = fallback("bilibili", q, live)
         if (live || !search.configured) return listOfNotNull(fallback)
-        val docs = search.search("site:bilibili.com/video ${term(q)} ${q.channel}".trim())
+        val docs = search.search("${term(q)} ${q.channel}".trim(), scope = "bilibili.com/video").cards
         return docs.filter {
             runCatching { Http.endpoint(it.url).host }.getOrNull() in setOf("www.bilibili.com", "m.bilibili.com", "bilibili.com") &&
                 allowed("${it.title} ${it.detail}", q)
-        }.take(5).map { it.copy(kind = Kind.VIDEO, source = "哔哩哔哩 · Brave 索引") } + listOfNotNull(fallback)
+        }.take(5).map { it.copy(kind = Kind.VIDEO, source = "哔哩哔哩 · ${it.source} 索引") } + listOfNotNull(fallback)
     }
 
     private fun fallback(platform: String, q: MediaQuery, live: Boolean): ResultCard? {

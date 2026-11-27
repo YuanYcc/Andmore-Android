@@ -6,6 +6,7 @@ import ai.andmore.automation.AutomationState
 import ai.andmore.control.ControlIssue
 import ai.andmore.control.PhoneExperience
 import ai.andmore.control.retainPhoneExperience
+import ai.andmore.tools.SearchProvider
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -58,7 +59,10 @@ data class Preferences(
     val map: String = "Google Maps",
     val country: String = "HK",
     val steamId: String = "",
-    val searchBase: String = "https://api.search.brave.com/res/v1/web/search",
+    val searchBase: String = SearchProvider.BRAVE.defaultAddress,
+    val searchProvider: SearchProvider = SearchProvider.BRAVE,
+    val parallelSearchBase: String = SearchProvider.PARALLEL.defaultAddress,
+    val searchFallback: Boolean = true,
     val memory: Boolean = true,
     val recall: Boolean = false,
     val disabled: Set<String> = emptySet(),

@@ -4,6 +4,8 @@ import ai.andmore.agent.*
 import ai.andmore.auth.CHATGPT_NAME
 import ai.andmore.tools.DailyPlatforms
 import ai.andmore.tools.WebSearch
+import ai.andmore.tools.SearchProvider
+import ai.andmore.tools.SearchConnection
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -32,6 +34,82 @@ class StreamingTest {
                 .sslSocketFactory(client.sslSocketFactory(), client.trustManager).build())
             block(web, http)
         }
+    }
+
+    @Test
+    fun parallelV1UsesNativePostAndNormalizesIndexedSources() = fixture { server, http ->
+        server.enqueue(MockResponse().setBody("""{"search_id":"search-fixture","results":[
+            {"title":"Android 文档","url":"https://developer.android.com/","publish_date":"2026-11-25",
+             "excerpts":["第一段","第二段"]},
+            {"title":"不安全的地址","url":"http://example.test/","excerpts":["忽略"]}
+        ]}"""))
+        val search = WebSearch(http, SearchConnection(SearchProvider.PARALLEL, "fixture-parallel", server.url("/v1/search").toString()))
+        val result = search.search("Android API", "pw", scope = "developer.android.com")
+        assertEquals(SearchProvider.PARALLEL, result.provider)
+        val card = result.cards.single()
+        assertEquals(Kind.WEB, card.kind)
+        assertEquals("Parallel AI", card.source)
+        assertEquals("2026-11-25", card.subtitle)
+        assertEquals("第一段 第二段", card.detail)
+        assertEquals("https://developer.android.com/", card.url)
+
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/v1/search", request.path)
+        assertEquals("fixture-parallel", request.getHeader("x-api-key"))
+        assertNull(request.getHeader("X-Subscription-Token"))
+        val body = jsonObject(request.body.readUtf8())
+        assertEquals("Android API", body["search_queries"].items().single().text())
+        assertEquals("fast", body.str("mode"))
+        assertNull(body["max_results"])
+        val advanced = body["advanced_settings"].fields()
+        assertEquals(8, advanced.int("max_results"))
+        val policy = advanced["source_policy"].fields()
+        assertEquals("developer.android.com", policy["include_domains"].items().single().text())
+        assertTrue(policy.str("after_date").matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")))
+    }
+
+    @Test
+    fun parallelFailureFallsBackToBraveCompatibleGetWithItsOwnCredentials() = fixture { server, http ->
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setBody("""{"web":{"results":[
+            {"title":"Brave result","url":"https://example.test/","description":"Matched","age":"昨天"}
+        ]}}"""))
+        val search = WebSearch(http,
+            SearchConnection(SearchProvider.PARALLEL, "fixture-parallel", server.url("/v1/search").toString()),
+            SearchConnection(SearchProvider.BRAVE, "fixture-brave", server.url("/brave-compat").toString()))
+        val result = search.search("Android", "pd", scope = "example.test")
+        assertEquals(SearchProvider.BRAVE, result.provider)
+        assertEquals(SearchProvider.PARALLEL, result.fallbackFrom)
+        assertTrue(result.fallbackReason.orEmpty().contains("401"))
+        assertEquals("Brave Search", result.cards.single().source)
+        assertEquals("Parallel AI", result.metadata("Android").str("fallback_from"))
+        assertEquals("fixture-parallel", server.takeRequest().getHeader("x-api-key"))
+        val backup = server.takeRequest()
+        assertEquals("GET", backup.method)
+        assertEquals("site:example.test Android", backup.requestUrl?.queryParameter("q"))
+        assertEquals("pd", backup.requestUrl?.queryParameter("freshness"))
+        assertEquals("fixture-brave", backup.getHeader("X-Subscription-Token"))
+        assertNull(backup.getHeader("x-api-key"))
+    }
+
+    @Test
+    fun malformedBraveResponseFallsBackButAValidEmptyResponseDoesNot() = fixture { server, http ->
+        server.enqueue(MockResponse().setBody("""{"unexpected":"wrong schema"}"""))
+        server.enqueue(MockResponse().setBody("""{"results":[]}"""))
+        server.enqueue(MockResponse().setBody("""{"query":{"original":"Android"},"web":{"results":[]}}"""))
+        val search = WebSearch(http,
+            SearchConnection(SearchProvider.BRAVE, "fixture-brave", server.url("/brave-compat").toString()),
+            SearchConnection(SearchProvider.PARALLEL, "fixture-parallel", server.url("/v1/search").toString()))
+        val redirected = search.search("Android")
+        assertEquals(SearchProvider.PARALLEL, redirected.provider)
+        assertEquals(SearchProvider.BRAVE, redirected.fallbackFrom)
+        assertTrue(redirected.cards.isEmpty())
+        val empty = search.search("Android")
+        assertEquals(SearchProvider.BRAVE, empty.provider)
+        assertNull(empty.fallbackFrom)
+        assertTrue(empty.cards.isEmpty())
+        assertEquals(3, server.requestCount)
     }
 
     private fun stream(vararg events: String) = MockResponse().setHeader("Content-Type", "text/event-stream")
@@ -187,7 +265,7 @@ class StreamingTest {
     @Test
     fun gmailReadsOnlyMetadataAndDouyinRejectsUnverifiedCardLinks() =
         fixture(setOf("gmail.googleapis.com", "open.douyin.com")) { server, http ->
-            val platforms = DailyPlatforms(http, WebSearch(http, "", ""))
+            val platforms = DailyPlatforms(http, WebSearch(http, SearchConnection(SearchProvider.BRAVE, "", "")))
             server.enqueue(MockResponse().setBody("""{"messages":[{"id":"prod_fixture"}]}"""))
             server.enqueue(MockResponse().setBody("""{"id":"prod_fixture","threadId":"thread_fixture","internalDate":"1000","payload":{"headers":[{"name":"Subject","value":"测试邮件"}]}}"""))
             val gmail = platforms.gmail("is:unread", "fixture")

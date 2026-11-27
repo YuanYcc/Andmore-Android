@@ -128,7 +128,7 @@ val plugins = listOf(
         listOf("gmail" to "Gmail OAuth 访问令牌")),
     Plugin("bilibili", "哔哩哔哩", "网页索引查视频，直播通过平台链接查看"),
     Plugin("food", "美团与生活服务", "地图商家、外部跳转及授权画面识别"),
-    Plugin("web", "Web Search", "保留实时搜索结果和原始来源链接", listOf("brave" to "Brave Search API Key"))
+    Plugin("web", "Web Search", "保留网页索引结果和原始来源链接", SearchProvider.entries.map { it.keyId to "${it.label} API Key" })
 )
 
 class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
@@ -328,6 +328,13 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             if (secret != null) mutable.update { it.copy(configured = it.configured + secret) }
             notice("已保存模型设置和本机登录文件")
         }
+    }
+
+    suspend fun testSearchProvider(provider: SearchProvider): String {
+        val prefs = state.value.preferences
+        val config = ServiceConfig(prefs, secretSnapshot(listOf(provider.keyId)))
+        val result = WebSearch(http, config.searchConnection(provider)).search("Android Developers documentation")
+        return "${result.provider.label} 连接成功 · ${result.cards.size} 条结果"
     }
 
     fun saveSecret(id: String, value: String) {
