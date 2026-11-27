@@ -4,6 +4,13 @@ import ai.andmore.AndmoreViewModel
 import ai.andmore.MainActivity
 import ai.andmore.UiState
 import ai.andmore.automation.AccessibilityStatus
+import ai.andmore.automation.RunDiagnostics
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ai.andmore.control.ControlIssue
 import ai.andmore.control.ControlTarget
 import ai.andmore.control.checkButton
@@ -36,6 +43,8 @@ internal fun PhoneControlSettings(ui: UiState, vm: AndmoreViewModel, activity: M
     var showConfirm by remember { mutableStateOf(false) }
     var showCheck by remember { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var diagnostic by remember { mutableStateOf<String?>(null) }
     val target = targets.firstOrNull { it.pkg == pkg }
 
     LaunchedEffect(Unit) { targets = vm.availableControlTargets() }
@@ -44,6 +53,13 @@ internal fun PhoneControlSettings(ui: UiState, vm: AndmoreViewModel, activity: M
 
     ControlSection("连接与诊断") {
         AccessibilityRow(ui.accessibility, activity::openConversationAccessibility)
+        PanelLink("获取运行日志", "查看本机诊断记录，按需复制", true) {
+            scope.launch {
+                diagnostic = withContext(Dispatchers.IO) {
+                    runCatching { RunDiagnostics.report(activity) }.getOrElse { "暂时无法读取本机日志" }
+                }
+            }
+        }
         if (ui.accessibility == AccessibilityStatus.OFF) {
             PanelLink("应用信息", "如果开关反复关闭，可检查系统的应用权限设置", !state.active, activity::openSettings)
         }
@@ -53,6 +69,24 @@ internal fun PhoneControlSettings(ui: UiState, vm: AndmoreViewModel, activity: M
         if (!ui.notificationsAllowed) {
             PanelLink("允许通知", "在操作目标 App 时，仍可从通知栏停止", !state.active, activity::allowNotifications)
         }
+    }
+
+    diagnostic?.let { report ->
+        AlertDialog(onDismissRequest = { diagnostic = null }, title = { Text("运行日志") },
+            text = {
+                SelectionContainer {
+                    Text(report, modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    activity.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("Andmore 运行日志", report))
+                    diagnostic = null
+                    vm.notice("已复制运行日志")
+                }) { Text("复制日志") }
+            },
+            dismissButton = { TextButton(onClick = { diagnostic = null }) { Text("关闭") } })
     }
 
     ControlSection("发起任务") {
