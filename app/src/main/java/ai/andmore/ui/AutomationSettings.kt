@@ -76,11 +76,13 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
             ui.automationNotificationAccess && binding == NotificationBinding.WAITING_CALLBACK -> "Android 已绑定，等待连接回调"
             ui.automationNotificationAccess -> "通知已授权，正在重连"
             else -> "授权读取通知"
-        }, "系统通知将按已保存的规则筛选", onClick = activity::openNotificationAccess)
+        }, "请在通知使用权中开启「Andmore 重要消息」。这个授权与无障碍分开。", onClick = activity::openNotificationAccess)
         if (ui.automationNotificationAccess && !listenerConnected && binding == NotificationBinding.TIMED_OUT) {
-            Text("可重试连接，或进入系统权限页关闭后重新开启「Andmore 重要消息」。",
+            Text("可以重置通知监听连接。若系统仍未连接，可重新开启通知使用权。",
                 style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { MessageNotifications.recoverBinding(activity) }) { Text("重试连接") }
+            TextButton(onClick = { MessageNotifications.recoverBinding(activity, resetNow = true) }) {
+                Text(if (android.os.Build.VERSION.SDK_INT >= 34) "重置监听连接" else "重试连接")
+            }
         }
         PanelLink(if (showMonitor) "收起监听进度" else "倒计时与监听诊断", notificationStatus) {
             showMonitor = !showMonitor

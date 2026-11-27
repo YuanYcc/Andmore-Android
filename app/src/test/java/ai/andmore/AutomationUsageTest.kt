@@ -30,6 +30,27 @@ class AutomationUsageTest {
     }
 
     @Test
+    fun notificationRebindResetsAStaleBindingAndDoesNotResetAHealthyOne() = runTest {
+        val attempts = mutableListOf<Boolean>()
+        assertTrue(reconnectNotificationListener({ true }, { attempts += it }) { true })
+        assertEquals(listOf(false), attempts)
+
+        attempts.clear()
+        assertTrue(reconnectNotificationListener({ true }, { attempts += it }) { attempts.last() })
+        assertEquals(listOf(false, false, true), attempts)
+
+        attempts.clear()
+        assertTrue(reconnectNotificationListener({ true }, { attempts += it }, resetNow = true) {
+            attempts.size == 2
+        })
+        assertEquals(listOf(true, false), attempts)
+
+        attempts.clear()
+        assertFalse(reconnectNotificationListener({ false }, { attempts += it }, resetNow = true) { true })
+        assertTrue(attempts.isEmpty())
+    }
+
+    @Test
     fun countdownUsesPendingDeadlineAndTraceSurvivesSerialization() {
         val state = AutomationState(
             settings = AutomationSettings(enabled = true, apps = setOf(message.pkg), review = false),
