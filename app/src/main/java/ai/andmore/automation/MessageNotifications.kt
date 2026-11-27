@@ -183,7 +183,7 @@ class MessageNotifications : NotificationListenerService() {
 
         internal suspend fun runProbe(context: Context): String = withContext(Dispatchers.IO) {
             if (!accessGranted(context)) throw ai.andmore.agent.ServiceError("系统尚未允许 Andmore 读取通知")
-            recoverBinding(context)
+            withContext(Dispatchers.Main.immediate) { recoverBinding(context) }
             if (withTimeoutOrNull(9_000) { bindingStatus.first {
                     it == NotificationBinding.CONNECTED || it == NotificationBinding.TIMED_OUT
                 } } != NotificationBinding.CONNECTED)
