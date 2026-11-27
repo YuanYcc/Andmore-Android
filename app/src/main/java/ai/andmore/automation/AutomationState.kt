@@ -3,6 +3,7 @@ package ai.andmore.automation
 import ai.andmore.agent.UsageSummary
 import ai.andmore.agent.incompleteLine
 import kotlinx.serialization.Serializable
+import java.util.UUID
 
 internal val triageIntervalRange = 1..1439
 
@@ -119,12 +120,22 @@ data class AutomationReport(
 }
 
 @Serializable
+data class AutomationTrace(
+    val stage: String, val text: String, val timestamp: Long = System.currentTimeMillis(),
+    val id: String = UUID.randomUUID().toString()
+)
+
+@Serializable
 data class AutomationState(
     val settings: AutomationSettings = AutomationSettings(),
     val queue: List<IncomingMessage> = emptyList(),
     val seen: List<String> = emptyList(),
-    val reports: List<AutomationReport> = emptyList()
+    val reports: List<AutomationReport> = emptyList(),
+    val traces: List<AutomationTrace> = emptyList()
 )
+
+internal fun AutomationState.withTrace(event: AutomationTrace): AutomationState =
+    copy(traces = (listOf(event) + traces).take(100))
 
 internal const val notificationRetentionMs = 24 * 60 * 60_000L
 
@@ -135,6 +146,9 @@ internal fun AutomationState.nextInboxMessage(now: Long): IncomingMessage? =
         .minByOrNull { it.approveAt ?: Long.MAX_VALUE }
 
 internal fun AutomationState.nextInboxDeadline(now: Long): Long? = nextInboxMessage(now)?.approveAt
+
+internal fun AutomationState.secondsUntilTriage(now: Long): Long? =
+    nextInboxDeadline(now)?.let { ((it - now).coerceAtLeast(0) + 999L) / 1_000L }
 
 internal fun AutomationState.withSettings(next: AutomationSettings, now: Long): AutomationState {
     val nextDeadline = if (settings.review && !next.review) now + next.triageIntervalMillis else null

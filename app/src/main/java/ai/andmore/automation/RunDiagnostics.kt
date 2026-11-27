@@ -37,6 +37,12 @@ internal object RunDiagnostics {
             appendLine("首次安装 ${Instant.ofEpochMilli(pkg.firstInstallTime)}")
             appendLine("首次记录 ${Instant.ofEpochMilli(first)}")
             appendLine("当前无障碍 ${readAccessibilityStatus(context)}")
+            appendLine("通知读取授权 ${MessageNotifications.accessGranted(context)}")
+            appendLine("通知监听连接 ${MessageNotifications.connections.value}")
+            val automation = AutomationRuntime.read(context)
+            appendLine("重要消息启用 ${automation.settings.enabled} | 微信来源 ${"com.tencent.mm" in automation.settings.apps}" +
+                " | 逐条确认 ${automation.settings.review} | 初筛间隔 ${automation.settings.triageIntervalMinutes} 分钟")
+            appendLine("待处理 ${automation.queue.size} | 最近留痕 ${automation.traces.size}")
             appendLine()
             appendLine("应用事件（最近 200 条）")
             appendLine(prefs.getString("events", "").orEmpty())

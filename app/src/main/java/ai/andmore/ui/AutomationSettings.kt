@@ -8,6 +8,10 @@ import ai.andmore.agent.serviceMessage
 import ai.andmore.auth.CHATGPT_PROFILE
 import ai.andmore.automation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -21,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -41,6 +46,9 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
     var showModels by rememberSaveable { mutableStateOf(false) }
     var apiCheck by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
+    var showMonitor by rememberSaveable { mutableStateOf(false) }
+    var showConversation by rememberSaveable { mutableStateOf(false) }
+    var probing by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { apps = vm.availableControlTargets().map { AppChoice(it.pkg, it.title) } }
 
@@ -66,8 +74,23 @@ internal fun AutomationSettingsScreen(ui: UiState, vm: AndmoreViewModel, activit
             ui.automationNotificationAccess -> "通知已授权，等待系统连接"
             else -> "授权读取通知"
         }, "系统通知将按已保存的规则筛选", onClick = activity::openNotificationAccess)
-        notificationStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        PanelLink(if (showMonitor) "收起监听进度" else "倒计时与监听诊断", notificationStatus) {
+            showMonitor = !showMonitor
+        }
+        if (showMonitor) {
+            AutomationCountdown(state, active, listenerConnected, ui.automationNotificationAccess)
+            if (!ui.notificationsAllowed) TextButton(onClick = activity::allowNotifications) { Text("允许 Andmore 通知") }
+            OutlinedButton(enabled = !probing, onClick = {
+                scope.launch {
+                    probing = true
+                    try { vm.testAutomationListener() }
+                    finally { probing = false }
+                }
+            }) { Text(if (probing) "正在自检…" else "自检通知回调") }
+        }
+        PanelLink("自动任务对话", "查看倒计时、模型调用和执行结果") { showConversation = true }
     }
+    if (showConversation) AutomationConversationSheet(vm) { showConversation = false }
 
     ControlSection("初筛名单") {
         PanelLink("选择通知来源", chosenDescription) { showApps = true }
@@ -255,6 +278,78 @@ private fun EditableNotification(item: IncomingMessage, settings: AutomationSett
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { vm.approveAutomation(item.id, body) }) { Text("提交给 AI") }
                 TextButton(onClick = { vm.discardAutomation(item.id) }) { Text("忽略") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutomationCountdown(state: AutomationState, active: Tier?, connected: Boolean, granted: Boolean) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val deadline = state.nextInboxDeadline(now)
+    LaunchedEffect(deadline) {
+        if (deadline != null) {
+            while (true) {
+                now = System.currentTimeMillis()
+                if (now >= deadline) break
+                delay(minOf(1_000, deadline - now))
+            }
+        }
+    }
+    val left = state.secondsUntilTriage(now)
+    val text = when {
+        !state.settings.enabled -> "重要消息已暂停"
+        !granted -> "等待系统通知读取授权"
+        active != null -> "${active.name} 正在处理"
+        left == 0L -> "倒计时已到，等待执行"
+        left != null -> "下一批初筛 ${left / 60} 分 ${(left % 60).toString().padStart(2, '0')} 秒"
+        !connected -> "等待 Android 连接监听"
+        state.settings.review -> "等待通知或逐条确认"
+        else -> "等待符合名单的新通知"
+    }
+    Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+}
+
+private data class AutomationLine(
+    val id: String, val time: Long, val title: String, val text: String,
+    val details: String? = null, val result: Boolean = false
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AutomationConversationSheet(vm: AndmoreViewModel, close: () -> Unit) {
+    val state by vm.automation.collectAsStateWithLifecycle()
+    val lines = remember(state.traces, state.reports) {
+        (state.traces.map { AutomationLine("trace-${it.id}", it.timestamp, it.stage, it.text) } +
+            state.reports.map {
+                val details = listOfNotNull(it.usage?.label(), it.failure).joinToString("\n").ifBlank { null }
+                AutomationLine("result-${it.id}", it.timestamp, it.title, it.text, details, result = true)
+            }).sortedByDescending { it.time }
+    }
+    ModalBottomSheet(onDismissRequest = close) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Text("自动任务对话", style = MaterialTheme.typography.titleLarge)
+            if (lines.isEmpty()) Text("收到通知或执行自检后，处理记录会出现在这里。",
+                modifier = Modifier.padding(vertical = 16.dp))
+            else {
+                val formatter = remember { java.text.DateFormat.getDateTimeInstance(
+                    java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM) }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .65f).dp),
+                    reverseLayout = true, contentPadding = PaddingValues(vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    items(lines, key = { it.id }) { line ->
+                        Surface(shape = MaterialTheme.shapes.medium,
+                            color = if (line.result) MaterialTheme.colorScheme.secondaryContainer else
+                                MaterialTheme.colorScheme.surfaceContainer) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${line.title} · ${formatter.format(java.util.Date(line.time))}",
+                                    style = MaterialTheme.typography.labelMedium)
+                                SelectionContainer { Text(line.text) }
+                                line.details?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

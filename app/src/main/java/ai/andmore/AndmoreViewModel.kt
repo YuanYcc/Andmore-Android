@@ -265,6 +265,12 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    suspend fun testAutomationListener(): String {
+        val result = serviceAttempt { MessageNotifications.runProbe(context) }.fold({ it }, ::serviceMessage)
+        withContext(Dispatchers.IO) { AutomationRuntime.note(context, result, "通知自检") }
+        return result
+    }
+
     fun saveAutomation(settings: AutomationSettings) {
         if (settings.enabled && (settings.apps.isEmpty() || settings.luna.isBlank() || settings.instruction.isBlank())) {
             notice("启用前请设置至少一个 App、Luna 模型和任务说明")
