@@ -1,6 +1,7 @@
 package ai.andmore
 
 import ai.andmore.agent.*
+import ai.andmore.automation.RunDiagnostics
 import ai.andmore.control.ControlFailure
 import ai.andmore.control.ControlTarget
 import ai.andmore.control.PhoneTaskOptions
@@ -66,12 +67,14 @@ class MainActivity : ComponentActivity(), DeviceActions {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        RunDiagnostics.record(this, "界面 Create")
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent { AndmoreApp(vm, this) }
     }
 
     override fun onResume() {
+        RunDiagnostics.record(this, "界面 Resume")
         super.onResume()
         vm.foreground(true)
         vm.refreshPermissions()
@@ -79,11 +82,13 @@ class MainActivity : ComponentActivity(), DeviceActions {
     }
 
     override fun onPause() {
+        RunDiagnostics.record(this, "界面 Pause")
         vm.foreground(false)
         super.onPause()
     }
 
     override fun onDestroy() {
+        RunDiagnostics.record(this, "界面 Destroy")
         pendingLocation?.complete(false)
         pendingScreen?.complete(false)
         pendingLink?.complete(false)

@@ -207,6 +207,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshAccessibility() {
         val access = readAccessibilityStatus(context)
         val previous = lastAccessibility
+        if (previous != access) RunDiagnostics.record(context, "无障碍状态 $access")
         lastAccessibility = access
         mutable.update { it.copy(accessibility = access) }
         if (previous != null && previous != AccessibilityStatus.OFF && access == AccessibilityStatus.OFF)

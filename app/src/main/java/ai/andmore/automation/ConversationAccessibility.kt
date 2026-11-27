@@ -27,6 +27,7 @@ class ConversationAccessibility : AccessibilityService() {
     internal var windowEpoch = 0L
         private set
     override fun onServiceConnected() {
+        RunDiagnostics.record(this, "无障碍 已连接")
         super.onServiceConnected()
         getSharedPreferences("accessibility_diagnostics", MODE_PRIVATE).edit()
             .putLong("last_connected", System.currentTimeMillis()).apply()
@@ -38,11 +39,18 @@ class ConversationAccessibility : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent): Boolean {
+        RunDiagnostics.record(this, "无障碍 已解绑")
         binding.compareAndSet(this, null)
         return super.onUnbind(intent)
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        RunDiagnostics.record(this, "无障碍 收到任务移除")
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        RunDiagnostics.record(this, "无障碍 服务销毁")
         binding.compareAndSet(this, null)
         super.onDestroy()
     }
