@@ -23,21 +23,28 @@ internal fun accessibilityStatus(enabled: Boolean, connected: Boolean) = when {
     else -> AccessibilityStatus.CONNECTING
 }
 
+internal fun resolveAccessibility(registered: Boolean?, listed: Boolean?, connected: Boolean): AccessibilityStatus =
+    when {
+        listed == true || registered == true -> accessibilityStatus(true, connected)
+        registered == false && listed == false -> AccessibilityStatus.OFF
+        else -> AccessibilityStatus.CONNECTING
+    }
+
 internal fun readAccessibilityStatus(context: Context): AccessibilityStatus {
     val manager = context.getSystemService(AccessibilityManager::class.java)
     val component = ComponentName(context, ConversationAccessibility::class.java)
+    // 某些系统在进程重新启动时会暂时读不到 Secure 列表。同时核对系统服务列表，
+    // 只有明确查不到本服务时才显示关闭，读取失败不等于用户撤销授权。
     val registered = runCatching {
-        Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-    }
-    val enabled = registered.fold(
-        onSuccess = { containsAccessibilityComponent(it.orEmpty(), component.flattenToString(), component.flattenToShortString()) },
-        onFailure = {
-            manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
-                ComponentName.unflattenFromString(it.id) == component
-            }
+        val stored = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        containsAccessibilityComponent(stored.orEmpty(), component.flattenToString(), component.flattenToShortString())
+    }.getOrNull()
+    val listed = runCatching {
+        manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+            ComponentName.unflattenFromString(it.id) == component
         }
-    )
-    return accessibilityStatus(enabled, ConversationAccessibility.attached != null)
+    }.getOrNull()
+    return resolveAccessibility(registered, listed, ConversationAccessibility.attached != null)
 }
 
 internal fun watchAccessibilitySettings(context: Context): Flow<Unit> = callbackFlow {

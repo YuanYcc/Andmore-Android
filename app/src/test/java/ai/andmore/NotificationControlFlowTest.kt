@@ -9,6 +9,14 @@ import org.junit.Test
 
 class NotificationControlFlowTest {
     @Test
+    fun resolvesAccessibilityWhileSystemServiceRebinds() {
+        assertEquals(AccessibilityStatus.CONNECTING, ai.andmore.automation.resolveAccessibility(false, true, false))
+        assertEquals(AccessibilityStatus.READY, ai.andmore.automation.resolveAccessibility(false, true, true))
+        assertEquals(AccessibilityStatus.CONNECTING, ai.andmore.automation.resolveAccessibility(null, false, false))
+        assertEquals(AccessibilityStatus.OFF, ai.andmore.automation.resolveAccessibility(false, false, true))
+    }
+
+    @Test
     fun sourceAndPerAppContactsFilterBeforeClassification() {
         val inherited = "examples.inherited"
         val special = "examples.custom"
