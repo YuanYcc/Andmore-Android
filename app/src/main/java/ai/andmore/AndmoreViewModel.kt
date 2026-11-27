@@ -214,13 +214,18 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun requireAccessibility() {
-        val initial = readAccessibilityStatus(context)
-        val access = if (initial == AccessibilityStatus.CONNECTING) {
-            withTimeoutOrNull(9_000) {
-                state.map { it.accessibility }.first { it == AccessibilityStatus.READY || readAccessibilityStatus(context) == AccessibilityStatus.OFF }
-                readAccessibilityStatus(context)
-            } ?: readAccessibilityStatus(context)
-        } else initial
+        var access = readAccessibilityStatus(context)
+        // 返回页面时给 Android 一次短暂的重绑定机会，重查实际服务状态。
+        if (access != AccessibilityStatus.READY) {
+            withTimeoutOrNull(if (access == AccessibilityStatus.OFF) 700L else 9_000L) {
+                while (access != AccessibilityStatus.READY) {
+                    delay(200)
+                    access = readAccessibilityStatus(context)
+                    if (access == AccessibilityStatus.OFF) break
+                }
+            }
+        }
+        refreshAccessibility()
         when (access) {
             AccessibilityStatus.READY -> Unit
             AccessibilityStatus.OFF -> throw ControlFailure("accessibility_disabled", "系统设置中的 Andmore 无障碍已关闭")
