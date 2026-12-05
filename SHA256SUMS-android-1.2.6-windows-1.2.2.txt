@@ -1,0 +1,2 @@
+f99d37dba4ac31af5f8e91270f612aae54928b88b682771711bebd2848569fd6  AndmoreAI-1.2.6-Android.apk
+54fdcf7f9a55f8d2f1011c18d265b17ef5c46ece49b33dd3e75c51ff87cfa0e9  AndmoreAI-1.2.2-Setup-x64.exe
