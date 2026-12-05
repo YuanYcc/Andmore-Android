@@ -53,21 +53,12 @@ class Steam(private val http: Http, private val country: String) {
             if (data.isEmpty()) throw ServiceError("Steam 商店未返回该游戏详情，可能存在地区限制")
             data
         }
-        val reviews = async {
-            serviceAttempt {
-                val response = http.get("$base/appreviews/$id", "json" to "1", "num_per_page" to "1",
-                    "language" to "all", "purchase_type" to "all")
-                response["query_summary"].fields().takeIf { it.int("total_reviews") != null }
-                    ?: throw ServiceError("Steam 未返回公开评价")
-            }
-        }
+        val reviews = async { ratings(id) }
         val data = app.await()
-        val reviewResult = reviews.await()
-        val summary = reviewResult.getOrNull().fields()
-        val reviewCount = summary.int("total_reviews")
-        val positive = summary.int("total_positive")
-        val score = if (reviewCount != null && reviewCount > 0 && positive != null)
-            "${positive * 100L / reviewCount}% 好评 · $reviewCount 条" else null
+        val (rating, reviewError) = reviews.await()
+        val score = rating?.takeIf { it.total > 0 }?.let {
+            "${it.positive * 100 / it.total}% 好评 · ${it.total} 条" + if (it.histogram) "（趋势统计）" else ""
+        }
         val price = data["price_overview"].fields()
         val amount = price.str("final_formatted").takeIf(String::isNotBlank) ?: if (data.bool("is_free") == true) "免费" else null
         val discount = price.int("discount_percent")
@@ -83,11 +74,50 @@ class Steam(private val http: Http, private val country: String) {
             "pc_minimum" to clean(req.str("minimum")).take(1_200), "pc_recommended" to clean(req.str("recommended")).take(1_200),
             "languages" to clean(data.str("supported_languages")).take(1_000),
             "description" to clean(data.str("short_description")).take(700),
-            "review_source" to "$base/appreviews/$id?json=1", "reviews" to score,
-            "review_error" to reviewResult.exceptionOrNull()?.let(::serviceMessage)
+            "review_source" to rating?.source, "reviews" to score,
+            "review_scope" to rating?.let { if (it.histogram) "Steam 公开评价趋势累计值，统计口径可能与商店汇总不同" else "Steam 公开评价汇总" },
+            "review_error" to reviewError
         ), listOf(ResultCard(Kind.GAME, title, "Steam 商店", listing(id), listOf(region, date).filter(String::isNotBlank).joinToString(" · "),
             data.str("header_image").ifBlank { cover(id) }, genres.joinToString(" · "),
             amount?.let { if (discount != null && discount > 0) "$it（-$discount%）" else it }, score)))
+    }
+
+    private data class Rating(val positive: Long, val total: Long, val source: String, val histogram: Boolean = false)
+
+    private suspend fun ratings(id: Int): Pair<Rating?, String?> {
+        val route = "/appreviews/$id"
+        val fallbackRoute = "/appreviewhistogram/$id"
+        val direct = serviceAttempt {
+            val response = http.getPublicRedirects("$base$route", "json" to "1", "num_per_page" to "1",
+                "language" to "all", "purchase_type" to "all", "filter" to "all") { it.trimEnd('/') == route }
+            val summary = response["query_summary"].fields()
+            val total = summary.int("total_reviews")
+            val positive = summary.int("total_positive")
+            if (response.int("success") != 1 || total == null || positive == null || positive !in 0..total)
+                throw ServiceError("Steam 未返回公开评价汇总")
+            Rating(positive.toLong(), total.toLong(), "$base$route?json=1")
+        }
+        direct.getOrNull()?.let { return it to null }
+        val directError = serviceMessage(checkNotNull(direct.exceptionOrNull()))
+        android.util.Log.w("AndmoreSteam", "Steam 评价 appid=$id：$directError")
+        // 用 Steam 商店自身的趋势图分桶汇总。recent 与 rollups 重叠，不加入累计。
+        val fallback = serviceAttempt {
+            val response = http.getPublicRedirects("$base$fallbackRoute", "l" to "english") { it.trimEnd('/') == fallbackRoute }
+            val buckets = response["results"].fields()["rollups"].items()
+            if (response.int("success") != 1 || buckets.isEmpty()) throw ServiceError("Steam 未返回公开评价趋势")
+            var up = 0L
+            var down = 0L
+            for (value in buckets) {
+                val bucket = value.fields()
+                up += bucket.int("recommendations_up")?.takeIf { it >= 0 } ?: throw ServiceError("Steam 好评统计缺失")
+                down += bucket.int("recommendations_down")?.takeIf { it >= 0 } ?: throw ServiceError("Steam 差评统计缺失")
+            }
+            Rating(up, up + down, "$base$fallbackRoute?l=english", histogram = true)
+        }
+        fallback.getOrNull()?.let { return it to null }
+        val fallbackError = serviceMessage(checkNotNull(fallback.exceptionOrNull()))
+        android.util.Log.w("AndmoreSteam", "Steam 评价趋势 appid=$id：$fallbackError")
+        return null to "$directError；备用趋势：$fallbackError"
     }
 
     suspend fun library(key: String, steamId: String): ToolResult = coroutineScope {
