@@ -6,10 +6,17 @@ Andmore AI 是 Android 13+ 的原生个人 Agent。通过 ChatGPT 订阅或 API 
 - [API 配置说明](docs/API配置.md)
 - [功能清单与已知限制](docs/完成度.md)
 - [测试与交付报告](docs/测试报告.md)
+- [Windows 使用与自建服务器](docs/Windows与服务器.md)
+
+Android 和 Windows 独立编号。本仓库包含 [Android 1.2.6 与 Windows 1.2.2](https://github.com/mianbaodami-codeee/Andmore-Android/releases/tag/android-1.2.6-windows-1.2.2) 的对应客户端源码。设备连接使用 API v1，服务端源码和二进制由单独的交付包提供。
+
+## 许可证
+
+Andmore AI 的 Android 与 Windows 客户端源码使用 [GNU Affero General Public License v3.0](LICENSE)。第三方组件保留各自许可证与版权说明。Android 内附带的 Termux 组件版本见 [PRoot 打包脚本](scripts/prepare_proot.py)，发布源码与配方见 [Termux packages](https://github.com/termux/termux-packages)。Alpine 工具版本见 [软件包锁定文件](scripts/linux-tools.lock)，附带工具的源码与配方见 [Alpine aports](https://gitlab.alpinelinux.org/alpine/aports)。
 
 ## 开发环境
 
-需要 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0。项目携带 Gradle 8.11.1 Wrapper。首次构建需要访问 Google Maven、Maven Central 和 Gradle 的公开仓库。Android Studio 可以直接打开项目根目录。
+需要 JDK 17、Python 3、Android SDK Platform 35 和 Build Tools 35.0.0。项目携带 Gradle 8.11.1 Wrapper。首次构建访问公开 Maven 仓库、Termux 和 Alpine 软件源。PRoot 执行器和 Alpine 常用工具包均按固定 SHA-256 校验。Android Studio 可以直接打开项目根目录。
 
 ```bash
 sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
@@ -26,10 +33,15 @@ APK 默认位于 `app/build/outputs/apk/debug/app-debug.apk`。可用手机的�
 | `app/src/main/java/ai/andmore/device` | Android 定位、前台屏幕共享服务与外部 Intent |
 | `app/src/main/java/ai/andmore/automation` | 通知监听、加密任务队列、三档模型分配、通知回复及无障碍会话校验 |
 | `app/src/main/java/ai/andmore/control` | 用户发起的单应用窗口检查、节点操作、滚动手势和本机诊断 |
+| `app/src/main/java/ai/andmore/linux` | Alpine 用户态安装、校验、执行、取消与卸载 |
 | `app/src/main/java/ai/andmore/tools` | 独立的地图、Steam、影音、搜索及统一工具入口 |
 | `app/src/main/java/ai/andmore/store` | Keystore 加密、模型和服务配置、历史与显式记忆 |
 | `app/src/main/java/ai/andmore/ui` | Material 3 Compose 会话、卡片、地图预览、设置 |
 | `app/src/test`、`app/src/androidTest` | 本地协议与 Agent 测试、Android 真系统权限与启动测试 |
+
+1.0.0 的 [设备工作区与 Windows 接口](docs/设备工作区.md) 记录了后台下载、应用检索证据、手机技能和 Linux 的运行边界。
+
+版本号由主版本、次版本和修订号组成。大型更新升主版本，中等更新升次版本，Bug 修复升修订号。升级的一位加一，左侧保留，右侧清零。
 
 ## Agent 运行和扩展
 

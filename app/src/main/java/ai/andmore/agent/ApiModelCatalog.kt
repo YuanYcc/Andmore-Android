@@ -5,10 +5,11 @@ import ai.andmore.auth.ModelChoice
 suspend fun apiModels(http: Http, provider: String, baseUrl: String, key: String): List<ModelChoice> {
     val base = baseUrl.trimEnd('/')
     if (provider != "Gemini") {
-        val url = "${base.removeSuffix("/chat/completions")}/models"
+        val url = "${base.removeSuffix("/chat/completions").removeSuffix("/responses")}/models"
         val response = http.get(url, headers = mapOf("Authorization" to "Bearer $key"))
         return response["data"].items().mapNotNull { item ->
-            item.fields().str("id").takeIf(String::isNotBlank)?.let { ModelChoice(it, it) }
+            val model = item.fields()
+            model.str("id").takeIf(String::isNotBlank)?.let { ModelChoice(it, it, declaredReasoning(model)) }
         }.distinctBy { it.id }.sortedBy { it.label }
     }
     val models = mutableListOf<ModelChoice>()

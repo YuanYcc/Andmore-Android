@@ -1,6 +1,11 @@
 package ai.andmore.store
 
+import ai.andmore.control.PhoneSkill
+import ai.andmore.control.retainPhoneSkills
+
 import ai.andmore.agent.*
+import ai.andmore.bridge.BridgeConnection
+import ai.andmore.device.defaultTextReadMiB
 import ai.andmore.auth.ChatGptAccount
 import ai.andmore.automation.AutomationState
 import ai.andmore.control.ControlIssue
@@ -23,6 +28,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 @Serializable
+data class ToolReceipt(val label: String, val status: String, val error: String? = null, val files: List<String> = emptyList())
+
+@Serializable
 data class Turn(
     val id: String = UUID.randomUUID().toString(),
     val role: String,
@@ -31,7 +39,10 @@ data class Turn(
     val usage: UsageSummary? = null,
     val failure: String? = null,
     val errorId: String? = null,
-    val historyProtected: Boolean = false
+    val historyProtected: Boolean = false,
+    val toolReceipts: List<ToolReceipt> = emptyList(),
+    val stopped: Boolean = false,
+    val attachmentNames: List<String> = emptyList()
 )
 
 @Serializable
@@ -49,7 +60,8 @@ data class Memory(val category: String, val text: String, val id: String = UUID.
 
 @Serializable
 data class Profile(val id: String, val name: String, val provider: String, val base: String, val model: String,
-                   val streamUsage: Boolean = false)
+                   val streamUsage: Boolean = false, val reasoning: ReasoningEffort = ReasoningEffort.DEFAULT,
+                   val declaredReasoning: List<ReasoningEffort>? = null)
 
 @Serializable
 data class Preferences(
@@ -66,7 +78,10 @@ data class Preferences(
     val memory: Boolean = true,
     val recall: Boolean = false,
     val disabled: Set<String> = emptySet(),
-    val chatGptAccount: String? = null
+    val chatGptAccount: String? = null,
+    val maskSensitiveHistory: Boolean = false,
+    val chatGptReasoning: ReasoningEffort = ReasoningEffort.DEFAULT,
+    val fileReadMiB: Int = defaultTextReadMiB
 ) {
     companion object {
         val defaultProfiles = listOf(
@@ -165,6 +180,12 @@ class LocalStore(context: Context) {
     fun saveAutomation(state: AutomationState) =
         write("automation", json.encodeToString(AutomationState.serializer(), state), durable = true)
 
+    internal fun bridgeConnection() = read("bridge.connection")?.let { json.decodeFromString<BridgeConnection>(it) }
+        ?: BridgeConnection()
+
+    internal fun saveBridgeConnection(value: BridgeConnection) =
+        write("bridge.connection", json.encodeToString(value), durable = true)
+
     fun controlIssues() = read("control.issues")?.let { json.decodeFromString<List<ControlIssue>>(it) }.orEmpty()
 
     fun recordControlIssue(issue: ControlIssue) = synchronized(diagnosticsLock) {
@@ -177,6 +198,13 @@ class LocalStore(context: Context) {
     internal fun savePhoneExperience(experience: PhoneExperience) = synchronized(diagnosticsLock) {
         write("control.experience", json.encodeToString(retainPhoneExperience(
             listOf(experience) + phoneExperiences(), System.currentTimeMillis())), durable = true)
+    }
+
+    internal fun phoneSkills(): List<PhoneSkill> = read("control.skills")
+        ?.let { json.decodeFromString<List<PhoneSkill>>(it) }.orEmpty()
+
+    internal fun editPhoneSkills(change: (List<PhoneSkill>) -> List<PhoneSkill>): List<PhoneSkill> = synchronized(diagnosticsLock) {
+        retainPhoneSkills(change(phoneSkills())).also { write("control.skills", json.encodeToString(it), durable = true) }
     }
 
     fun secret(name: String) = loginAccess { it["key.$name"] }.orEmpty()

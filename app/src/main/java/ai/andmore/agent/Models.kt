@@ -19,7 +19,8 @@ class StreamingModels(private val http: Http) : Models {
         return when (config.provider) {
             CHATGPT_NAME -> ChatGptResponses(http, config, system, messages, tools)
             "Gemini" -> Gemini(http, config, system, messages, tools)
-            else -> OpenAi(http, config, system, messages, tools)
+            else -> if (usesPublicResponses(config)) ChatGptResponses(http, config, system, messages, tools)
+                else OpenAi(http, config, system, messages, tools)
         }
     }
 }
@@ -51,6 +52,7 @@ private class OpenAi(
         var reportedModel = config.model
         var window: UsageWindow? = null
         val request = obj("model" to config.model, "messages" to arr(transcript), "stream" to true,
+            "reasoning_effort" to config.reasoning.wire,
             "tools" to declarations.takeIf { it.isNotEmpty() },
             "tool_choice" to "auto".takeIf { declarations.isNotEmpty() },
             "stream_options" to obj("include_usage" to true).takeIf {
@@ -128,8 +130,10 @@ private class Gemini(
         var end = ""
         var usage: TokenUsage? = null
         var reportedModel = config.model
+        val thinking = geminiThinking(config.model, config.reasoning)
         val request = obj("systemInstruction" to obj("parts" to arr(listOf(obj("text" to system)))),
             "contents" to arr(transcript),
+            "generationConfig" to thinking?.let { obj("thinkingConfig" to it) },
             "tools" to arr(listOf(obj("functionDeclarations" to declarations))).takeIf { declarations.isNotEmpty() })
         val model = config.model.removePrefix("models/")
         if (!model.matches(Regex("[A-Za-z0-9._-]+"))) throw ServiceError("Gemini 模型名称无效")

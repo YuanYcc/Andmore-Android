@@ -39,6 +39,42 @@ class StreamingTest {
     }
 
     @Test
+    fun stopKeepsFragmentsThatHaveNotReachedTheUiAndRejectsLateFragments() {
+        val buffer = ReplyBuffer()
+        assertTrue(buffer.append("第一段"))
+        assertEquals("第一段", buffer.snapshot())
+        assertTrue(buffer.append("第二段"))
+        assertFalse(buffer.append("第三段"))
+        assertEquals("第一段第二段第三段", buffer.close())
+        assertFalse(buffer.append("过期分片"))
+        assertEquals("第一段第二段第三段", buffer.snapshot())
+    }
+
+    @Test
+    fun steamCardsUseAppIdEvenWhenTheTitleOrTrackingQueryChanges() {
+        val first = ResultCard(Kind.GAME, "Portal", "Steam", "https://store.steampowered.com/app/620/")
+        val second = first.copy(title = "Portal 2", url = "https://store.steampowered.com/app/620/Portal_2/?cc=hk")
+        assertEquals(first.identityKey(), second.identityKey())
+        assertNotEquals(first.identityKey(), first.copy(url = "https://store.steampowered.com/app/400/").identityKey())
+    }
+
+    @Test
+    fun publicReviewReadFollowsOnlyMatchingHttpsRoutes() = fixture { server, http ->
+        val route = "/appreviews/620"
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "$route/?json=1"))
+        server.enqueue(MockResponse().setBody("""{"success":1}"""))
+        val url = server.url(route).toString()
+        assertEquals(1, http.getPublicRedirects(url, "json" to "1") { it.trimEnd('/') == route }.int("success"))
+        assertEquals("$route?json=1", server.takeRequest().path)
+        assertEquals("$route/?json=1", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/"))
+        val denied = serviceAttempt { http.getPublicRedirects(url) { it.trimEnd('/') == route } }
+        assertTrue(serviceMessage(checkNotNull(denied.exceptionOrNull())).contains("HTTP 302"))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
     fun searchProviderSelectionResolvesTheProvidersOwnStoredOrDefaultAddress() {
         val oldPreferences = json.decodeFromString<Preferences>(
             """{"searchBase":"https://example.test/brave"}"""

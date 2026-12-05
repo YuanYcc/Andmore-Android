@@ -10,8 +10,9 @@ import androidx.compose.ui.unit.sp
 
 private val light = lightColorScheme(
     primary = Color(0xff285741), onPrimary = Color.White, primaryContainer = Color(0xffd4efcb),
-    onPrimaryContainer = Color(0xff142d20), secondary = Color(0xff576d5b),
-    secondaryContainer = Color(0xffe1ece3), onSecondaryContainer = Color(0xff24372a),
+    onPrimaryContainer = Color(0xff142d20), secondary = Color(0xff4e627c),
+    secondaryContainer = Color(0xffe1eafa), onSecondaryContainer = Color(0xff263750),
+    tertiary = Color(0xff75552b), tertiaryContainer = Color(0xfff6ebd4), onTertiaryContainer = Color(0xff493419),
     background = Color(0xfff5f7f1), onBackground = Color(0xff18241d),
     surface = Color(0xfffcfdf8), onSurface = Color(0xff18241d),
     surfaceVariant = Color(0xffe7eee6), onSurfaceVariant = Color(0xff55635a),
@@ -20,8 +21,9 @@ private val light = lightColorScheme(
 )
 private val dark = darkColorScheme(
     primary = Color(0xffc5f4a0), onPrimary = Color(0xff19301e), primaryContainer = Color(0xff2a452f),
-    onPrimaryContainer = Color(0xffdcf4d5), secondary = Color(0xffa7c4b0),
-    secondaryContainer = Color(0xff21352a), onSecondaryContainer = Color(0xffd7eade),
+    onPrimaryContainer = Color(0xffdcf4d5), secondary = Color(0xffb8cceb),
+    secondaryContainer = Color(0xff29374b), onSecondaryContainer = Color(0xffdce8fc),
+    tertiary = Color(0xfff4d495), tertiaryContainer = Color(0xff493b29), onTertiaryContainer = Color(0xfff6e7ca),
     background = Color(0xff101914), onBackground = Color(0xffedf3ea),
     surface = Color(0xff17221c), onSurface = Color(0xffedf3ea),
     surfaceVariant = Color(0xff25342b), onSurfaceVariant = Color(0xffaebfb2),
