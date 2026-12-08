@@ -308,9 +308,13 @@ fun AndmoreApp(vm: AndmoreViewModel, activity: MainActivity) {
         }
         state.link?.let { request ->
             AlertDialog(onDismissRequest = { request.answer(false) },
-                title = { Text("打开 ${request.title}") },
-                text = { Text(request.url) },
-                confirmButton = { Button(onClick = { request.answer(true) }) { Text("打开") } },
+                title = { Text(if (request.localEdit) request.title else "打开 ${request.title}") },
+                text = {
+                    if (request.localEdit) Text(request.url, modifier = Modifier.heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    else Text(request.url)
+                },
+                confirmButton = { Button(onClick = { request.answer(true) }) { Text(if (request.localEdit) "应用修改" else "打开") } },
                 dismissButton = { TextButton(onClick = { request.answer(false) }) { Text("取消") } })
         }
         state.phonePrompt?.let { request -> key(request) { ChatPhoneConsent(request) } }

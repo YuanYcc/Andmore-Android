@@ -17,6 +17,56 @@ class AgentTest {
     private val empty = obj("type" to "object", "properties" to obj())
 
     @Test
+    fun localEditRoundUsesReadAndVerifiedReceiptAndIsNotAdvertisedInOtherContexts() = runTest {
+        val work = java.nio.file.Files.createTempDirectory("andmore-agent-test").toFile()
+        val file = java.io.File(work, "Documents/demo.py").apply { parentFile.mkdirs(); writeText("print(1)") }
+        val target = "Documents/demo.py"
+        val device = object : DeviceActions {
+            override suspend fun location(): Position = error("unused")
+            override suspend fun screenshot(): Picture = error("unused")
+            override suspend fun open(url: String, destination: Destination?, launcher: Boolean): String = error("unused")
+            override suspend fun readSharedText(path: String, offset: Int, maxBytes: Int): UserDocument =
+                SharedFiles(work).readText(path, offset, maxBytes)
+            override suspend fun editSharedText(path: String, before: String, after: String): Pair<String, String> {
+                val editor = SmallTextEdit(work)
+                val plan = editor.plan(path, before, after)
+                assertEquals("print(1)", file.readText())
+                return plan.path to editor.apply(plan)
+            }
+        }
+        val results = mutableListOf<ToolResult>()
+        val models = object : Models {
+            override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>): ModelSession {
+                assertTrue(system.contains("verified_write"))
+                return object : ModelSession {
+                    override suspend fun next(onText: (String) -> Unit) = when (results.size) {
+                        0 -> listOf(FunctionCall("1", "read_shared_text", obj("path" to target)))
+                        1 -> {
+                            assertEquals("print(1)", results.single().data.str("contents"))
+                            listOf(FunctionCall("2", "edit_shared_text", obj("path" to target, "before" to "print(1)", "after" to "print(2)")))
+                        }
+                        else -> {
+                            assertTrue(results.last().data.bool("verified_write") == true)
+                            onText("已核对修改")
+                            emptyList()
+                        }
+                    }
+                    override fun returnResults(resultsThisRound: List<Pair<FunctionCall, ToolResult>>) {
+                        results += resultsThisRound.map { it.second }
+                    }
+                }
+            }
+        }
+        try {
+            val services = ServiceConfig(Preferences(), emptyMap())
+            assertFalse(Toolset(device, services, config, models, Http()).tools().any { it.name == "edit_shared_text" })
+            val tools = Toolset(device, services, config, models, Http(), allowTextEdits = true).tools()
+            Agent(tools, models).reply(config, listOf(Message("user", "修改 $target")), emptyList(), {}, { _, _, _ -> })
+            assertEquals("print(2)", file.readText())
+        } finally { work.deleteRecursively() }
+    }
+
+    @Test
     fun reasoningUsesDeclaredLevelsAndNativeGeminiValues() {
         val official = reasoningOptions("OpenAI", "gpt-6.1-sol")
         assertEquals(listOf(null, "low", "medium", "high", "xhigh", "max"), official.map { it.wire })

@@ -21,6 +21,8 @@ Use the installers and SHA-256 file on the [published release][release]. Android
 
 Open **Settings → model configuration**, choose the provider, and enter its official or trusted API address, model ID and API key. Messages, attachments and data from enabled tools can go to the configured provider. Android uses Keystore-backed encryption and Windows uses DPAPI for local credentials. Device permissions are separate from model login; see [security and privacy](SECURITY.md).
 
+In the unreleased review build, foreground Android chat can propose and verify small edits to existing UTF-8 files in Documents or Download. It shows the exact replacement and requires confirmation; it does not execute the code.
+
 ## Build and test
 
 **Android:** JDK 17, Python 3, Android SDK Platform 35 and Build Tools 35.0.0. The first build downloads declared dependencies and pinned Linux tool packages. If Termux no longer serves the pinned PRoot packages, the build restores only the native libraries and notices from the hash-verified 1.2.6 release.

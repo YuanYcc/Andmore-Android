@@ -14,6 +14,8 @@ interface DeviceActions {
     suspend fun listSharedFiles(path: String, filter: String): SharedFileListing = throw ServiceError("当前设备无法列出共享文件")
     suspend fun readSharedText(path: String, offset: Int = 0, maxBytes: Int = defaultTextReadBytes): UserDocument =
         throw ServiceError("当前设备无法直接读取共享文件")
+    suspend fun editSharedText(path: String, before: String, after: String): Pair<String, String> =
+        throw ServiceError("当前会话不能编辑共享文本")
     suspend fun moveSharedFile(source: String, destination: String): String = throw ServiceError("当前设备无法移动共享文件")
     suspend fun findSharedFiles(query: String, root: String): FileSearch = throw ServiceError("当前设备无法搜索文件")
     suspend fun locateSharedFile(path: String): FileHit = throw ServiceError("当前设备无法定位文件")

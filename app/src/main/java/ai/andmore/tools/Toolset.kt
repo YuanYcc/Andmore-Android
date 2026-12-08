@@ -36,7 +36,8 @@ private fun schema(vararg fields: Pair<String, JsonObject>, required: List<Strin
 
 class Toolset(
     private val device: DeviceActions, private val config: ServiceConfig, private val model: ModelConfig,
-    private val models: Models, http: Http, private val phoneRequest: String = ""
+    private val models: Models, http: Http, private val phoneRequest: String = "",
+    private val allowTextEdits: Boolean = false
 ) {
     private val prefs = config.preferences
     private val textLimitMiB = textReadMiB(prefs.fileReadMiB)
@@ -331,6 +332,16 @@ class Toolset(
                 setOf(Capability.USER_DOCUMENT), "Android 共享存储", serial = true) {
                 device.readSharedText(it.str("path"), it.int("offset") ?: 0, it.fileReadLimit(textLimitMiB * mib)).asToolResult("Android 共享存储")
             },
+            Tool("edit_shared_text", "修改本机文本", "仅为用户明确要求的本机文本或小源码修改。先读取文件，传入唯一匹配的原文和最小替换，用户确认后才落盘并回读验证；不执行代码。",
+                schema("path" to prop("Documents 或 Download 内的现有文件路径"),
+                    "before" to prop("从文件读取的唯一原文，1 至 600 字符"),
+                    "after" to prop("替换文本，0 至 600 字符"),
+                    required = listOf("path", "before", "after")),
+                setOf(Capability.USER_DOCUMENT), "Android 共享存储", 60_000, serial = true) {
+                val (path, sha) = device.editSharedText(it.str("path"), it.str("before"), it.str("after"))
+                ToolResult("Android 共享存储", obj("path" to path, "verified_write" to true, "sha256" to sha),
+                    sensitive = true, live = false)
+            },
             Tool("move_shared_file", "移动共享文件", "仅用户明确要求移动或重命名时调用，每次处理一个指定文件，目标同名时拒绝覆盖。",
                 schema("source" to prop("现有文件路径"), "destination" to prop("包含文件名的目标路径"),
                     required = listOf("source", "destination")),
@@ -375,7 +386,7 @@ class Toolset(
                 open, "Android Intent", 55_000, serial = true) {
                 ToolResult("Android Intent", obj("result" to device.open(it.str("url"))), live = false)
             }
-        )
+        ).filter { it.name != "edit_shared_text" || allowTextEdits }
     }
 
     private fun deliveryCards(answer: String): List<ResultCard> {

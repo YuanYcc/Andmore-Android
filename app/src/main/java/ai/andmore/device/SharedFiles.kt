@@ -146,6 +146,8 @@ internal class SharedFiles(root: File) {
         return file.inputStream().use { it.readTextPage(file.name, offset, file.length(), maxBytes, path = relative(file)) }
     }
 
+    internal fun smallTextEdit() = SmallTextEdit(root)
+
     fun move(source: String, destination: String): String {
         val from = resolve(source)
         val to = resolve(destination)

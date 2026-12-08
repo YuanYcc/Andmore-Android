@@ -28,7 +28,7 @@ import kotlinx.coroutines.sync.withLock
 
 data class Progress(val id: String, val label: String, val status: String, val error: String? = null,
                     val files: List<String> = emptyList())
-data class LinkConfirmation(val title: String, val url: String, val answer: (Boolean) -> Unit)
+data class LinkConfirmation(val title: String, val url: String, val localEdit: Boolean = false, val answer: (Boolean) -> Unit)
 data class PhoneConsent(val allowSend: Boolean, val allowVision: Boolean)
 data class PhoneControlConfirmation(
     val app: String, val pkg: String, val goal: String, val model: String, val answer: (PhoneConsent?) -> Unit
@@ -1095,7 +1095,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                     val prefs = previous.preferences
                     val config = model(previous).copy(onUsage = meter::record)
                     val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
-                    val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http, phoneRequest = input)
+                    val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http, phoneRequest = input, allowTextEdits = true)
                     val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
                         if (prefs.recall && !previous.privateMode && !protectReply)
                             recall(input, previous.history, previous.conversation.id) else emptyList() else emptyList()

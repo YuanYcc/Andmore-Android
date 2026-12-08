@@ -21,6 +21,8 @@
 
 进入 **设置 → 模型配置**，选择服务商，填写官方或可信 API 地址、模型 ID 和 API Key。消息、附件和已启用工具的数据可能发给对应模型服务。Android 用 Keystore 支持的加密，Windows 用 DPAPI 保存本地凭据。设备权限与模型登录是两件事，详见[安全与隐私](SECURITY.md)。
 
+待审核的未发布版本支持在 Android 前台聊天中修改 Documents 或 Download 里的小型 UTF-8 文本和源码。应用会展示具体替换内容，确认后回读校验，不自动执行代码。
+
 ## 构建和测试
 
 **Android：** JDK 17、Python 3、Android SDK Platform 35 和 Build Tools 35.0.0。首次构建会下载声明的依赖和锁定版本的 Linux 软件包。若 Termux 下架锁定的 PRoot 包，构建只从校验过 SHA-256 的 1.2.6 发行包取回同一批原生库与许可证。

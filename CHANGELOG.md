@@ -6,6 +6,7 @@
 - Add contributor and security documentation and client CI.
 - Bound SSE buffers per event and prevent silently reusing a model key after a change of server origin.
 - Add a shared appearance system on Android and Windows, with live edits, four presets, custom color and wallpaper, and lightweight rendering fallbacks.
+- Improve action-oriented chat guidance and add foreground-only, confirmed edits of small shared Android text/source files with stale-file protection and read-back verification.
 - Update the Windows x/sys dependency and pin the Gradle distribution checksum.
 
 ## Published releases

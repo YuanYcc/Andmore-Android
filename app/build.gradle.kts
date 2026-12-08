@@ -74,6 +74,11 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("org.commonmark:commonmark:0.24.0")
     implementation("org.apache.commons:commons-compress:1.27.1")
+    constraints {
+        implementation("org.apache.commons:commons-lang3:3.18.0") {
+            because("Versions before 3.18.0 are affected by CVE-2025-48924")
+        }
+    }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

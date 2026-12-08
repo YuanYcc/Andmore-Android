@@ -296,6 +296,12 @@ class MainActivity : ComponentActivity(), DeviceActions {
     override suspend fun readSharedText(path: String, offset: Int, maxBytes: Int): UserDocument =
         withSharedFiles { readText(path, offset, maxBytes) }
 
+    override suspend fun editSharedText(path: String, before: String, after: String): Pair<String, String> {
+        val plan = withSharedFiles { smallTextEdit().plan(path, before, after) }
+        confirmExternal("确认修改本机文件", plan.preview, localEdit = true) { "confirmed" }
+        return plan.path to withSharedFiles { smallTextEdit().apply(plan) }
+    }
+
     override suspend fun moveSharedFile(source: String, destination: String): String =
         withSharedFiles { move(source, destination) }
 
@@ -399,15 +405,17 @@ class MainActivity : ComponentActivity(), DeviceActions {
         }
     }
 
-    private suspend fun confirmExternal(title: String, details: String, action: () -> String): String =
+    private suspend fun confirmExternal(title: String, details: String, localEdit: Boolean = false, action: () -> String): String =
         withContext(Dispatchers.Main.immediate) {
             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
                 throw ServiceError("返回 Andmore AI 后可确认外部操作")
+            if (pendingLink != null) throw ServiceError("请先确认当前弹窗")
             val waiter = CompletableDeferred<Boolean>()
             pendingLink = waiter
-            vm.askLink(LinkConfirmation(title, details) { waiter.complete(it) })
+            vm.askLink(LinkConfirmation(title, details, localEdit) { waiter.complete(it) })
             try {
-                if (withTimeoutOrNull(48_000) { waiter.await() } != true) throw ServiceError("用户未确认外部操作")
+                if (withTimeoutOrNull(48_000) { waiter.await() } != true)
+                    throw ServiceError(if (localEdit) "用户未确认修改，文件未写入" else "用户未确认外部操作")
                 action()
             } finally {
                 pendingLink = null
