@@ -1,54 +1,52 @@
 # Andmore AI
 
-Andmore AI 是 Android 13+ 的原生个人 Agent。通过 ChatGPT 订阅或 API Key 连接模型后，可以查询位置、地图商家、Steam、影音、邮件摘要和网页信息。0.6.0 让普通聊天可以直接调用按次授权的手机控制，也可从输入栏锁形按钮退出临时对话。
+面向 Android 和 Windows 的个人 AI 助手。接入自己选择的模型服务，使用流式对话、本地文档和你明确启用的工具。[English](README.md) · [下载][release] · [参与贡献](CONTRIBUTING.md) · [安全与隐私](SECURITY.md)
 
-- [中文使用说明](docs/使用说明.md)
-- [API 配置说明](docs/API配置.md)
-- [功能清单与已知限制](docs/完成度.md)
-- [测试与交付报告](docs/测试报告.md)
+受到 DSH Go 等项目启发，Andmore 希望普通用户不依赖专用基础设施，也能在手机上使用设备工具。
 
-## 开发环境
+## 安装
 
-需要 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0。项目携带 Gradle 8.11.1 Wrapper。首次构建需要访问 Google Maven、Maven Central 和 Gradle 的公开仓库。Android Studio 可以直接打开项目根目录。
+| 客户端 | 已发布版本 | 系统要求 |
+| --- | --- | --- |
+| Android | 1.2.6 APK | Android 13 或以上 |
+| Windows | 1.2.2 x64 安装包 | Windows 10/11 x64，Microsoft Edge WebView2 Runtime |
 
-```bash
-sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+请使用[发布页][release]上的安装包与 SHA-256 校验文件。Android 覆盖升级需应用 ID 和签名证书一致才能保留本地数据。更换安装来源前先备份重要对话；不要为了安装不同签名的 APK 直接卸载旧版。CI 产物是调试或测试包，不替代正式发布包。
+
+## 功能与限制
+
+- **已实现：** 流式聊天、历史记录、服务配置、文本及代码附件、工具结果，以及 OpenAI、Gemini 和 OpenAI 兼容 API。Android 有网页工具、独立授权的设备/定位/屏幕功能和可选 Alpine 环境。Windows 支持操作用户选定的目录；可选项目任务以当前系统用户权限运行。
+- **可选／实验性：** Android 的 ChatGPT 登录取决于服务授权、账号资格和支持地区，不可用时请使用服务商 API Key。Android 自动化、Linux 工具和跨设备任务取决于设备或服务。可选中继服务独立分发，不在当前仓库中；本地聊天无需中继。
+- **计划：** 更开放的可安装插件生态，以及进一步的用户授权设备集成。它们不是已经实现的功能，也没有预设交付时间。
+
+进入 **设置 → 模型配置**，选择服务商，填写官方或可信 API 地址、模型 ID 和 API Key。消息、附件和已启用工具的数据可能发给对应模型服务。Android 用 Keystore 支持的加密，Windows 用 DPAPI 保存本地凭据。设备权限与模型登录是两件事，详见[安全与隐私](SECURITY.md)。
+
+## 构建和测试
+
+**Android：** JDK 17、Python 3、Android SDK Platform 35 和 Build Tools 35.0.0。首次构建会下载声明的依赖和锁定版本的 Linux 软件包。若 Termux 下架锁定的 PRoot 包，构建只从校验过 SHA-256 的 1.2.6 发行包取回同一批原生库与许可证。
+```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+# 已连接模拟器或测试设备时：
+./gradlew :app:connectedDebugAndroidTest
+```
+APK 输出位于 `app/build/outputs/apk/debug/app-debug.apk`。Windows 上用 `gradlew.bat`。
+
+**Windows：** Go 1.27 和 WebView2。仅构建程序无需 NSIS；制作安装包时需要。
+```powershell
+Set-Location companion
+go test ./...
+$env:CGO_ENABLED = "0"
+$env:GOARCH = "amd64"
+go build -trimpath -ldflags="-s -w -H=windowsgui" -o AndmoreAI.exe ./desktop
 ```
 
-APK 默认位于 `app/build/outputs/apk/debug/app-debug.apk`。可用手机的文件管理器安装。开发者也可运行 `adb install -r app/build/outputs/apk/debug/app-debug.apk`。连接已启动的测试模拟器或设备后，运行 `./gradlew :app:connectedDebugAndroidTest`。权限用例假定全新应用数据及英文 Android 系统弹窗。
+## 仓库结构
 
-## 项目结构
+- `app/`：原生 Kotlin/Compose Android 客户端、模型通信和权限控制下的工具。
+- `companion/`：Go Windows 客户端、内置 WebView2 界面和中继客户端。
+- `scripts/`：Android 内附 Linux 工具的构建脚本与锁定清单。
+- `docs/`：[Android 使用说明](docs/使用说明.md)、[API 配置](docs/API配置.md)、[Windows 和中继](docs/Windows与服务器.md)、[已知限制](docs/完成度.md)。
 
-| 目录 | 职责 |
-| --- | --- |
-| `app/src/main/java/ai/andmore/agent` | SSE、模型协议、工具注册和调度、传输与数据结构 |
-| `app/src/main/java/ai/andmore/device` | Android 定位、前台屏幕共享服务与外部 Intent |
-| `app/src/main/java/ai/andmore/automation` | 通知监听、加密任务队列、三档模型分配、通知回复及无障碍会话校验 |
-| `app/src/main/java/ai/andmore/control` | 用户发起的单应用窗口检查、节点操作、滚动手势和本机诊断 |
-| `app/src/main/java/ai/andmore/tools` | 独立的地图、Steam、影音、搜索及统一工具入口 |
-| `app/src/main/java/ai/andmore/store` | Keystore 加密、模型和服务配置、历史与显式记忆 |
-| `app/src/main/java/ai/andmore/ui` | Material 3 Compose 会话、卡片、地图预览、设置 |
-| `app/src/test`、`app/src/androidTest` | 本地协议与 Agent 测试、Android 真系统权限与启动测试 |
+项目由独立开发者维护，并使用 AI 辅助开发。欢迎代码贡献和可复现的问题反馈。两端源码使用 [AGPL-3.0](LICENSE)，第三方组件保留原许可证与声明。见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-## Agent 运行和扩展
-
-每次请求建立一个模型会话、当前配置快照和工具实例。ChatGPT 订阅使用官方 OAuth 和 Responses API。OpenAI API Key、Gemini 和兼容平台仍使用各自的协议。模型通过 JSON Schema 自主选择工具。Agent 验证参数，同一批查询最多并发五个，截图、分析和外部跳转按顺序请求。模型收到带时间、来源、结果和错误的工具返回后继续推理，单次请求最多处理七批工具调用。
-
-后台任务由通知事件启动。用户允许后，WorkManager 合并待处理通知。任务和独立 Luna 分类共享同一把锁。锁屏等待会在解锁或再次打开 Andmore AI 时恢复。回复前先尝试通知的 RemoteInput 接口，再按用户配置访问已核对的对话界面。发送前持久化状态，以便进程异常中断后提示核对，避免自动重复发送。
-
-通知回调先用所选包名过滤，再读取候选通知的发件人。提交本机加密队列时重新核对保存的规则。按 App 的名单可继承默认名单、接受所有发件人或指定联系人。自动回复仍要求该 App 生效的具体个人名单。应用通过 Android 的通知访问和应用启动项接口获得所需范围。
-
-手机控制从用户明确选择的 App 进入。读取页面后，节点编号只在当前窗口的短期快照内可用。执行动作前再校验窗口、包名和节点身份。手动控制与自动回复互斥，任务期间通知可立即停止。向视觉模型发送截图需逐次授权且只使用 Android 14+ 的单窗口接口。诊断只记录阶段、原因和随机编号，保留最近 20 项。
-
-普通对话可调用 `control_phone_app`，解析已安装的目标 App 后显示任务确认。确认后的操作和「手机控制」页共用无障碍引擎。模型读取可见控件及其开关状态，用 `set_phone_toggle` 设置期望值，复查页面后才提交完成证据。Hiddify 分流提示区分 Bypass 和 Proxy only，并按设备实际页面查找选项。 [Hiddify 按应用分流](https://hiddify.com/app/Per-app-routing-in-Hiddify-app/)
-
-无障碍开关由 Android 管理。状态由系统设置和服务实际连接共同决定。服务在 `onServiceConnected` 注册可用实例，并按实例在 `onUnbind` 与 `onDestroy` 清理。离开应用页面时不会修改系统开关。代码遵循原生列表、可读层级与触控目标的 Material 3 设计。 [Android 无障碍服务生命周期](https://developer.android.com/guide/topics/ui/accessibility/views/service) · [Material 3 列表](https://m3.material.io/components/lists/overview) · [Compose 无障碍触控尺寸](https://developer.android.com/develop/ui/compose/accessibility/api-defaults)
-
-新增服务时，在 `tools` 目录封装客户端，将带权限声明、参数 Schema、来源与超时的 `Tool` 注册进 `Toolset`。由服务端返回的结果才能进入原生卡片，无法确认的字段留空或返回错误。权限请求通过 `DeviceActions` 触发。HTTPS 只读请求在短暂网络失败、429 或 5xx 时重试一次，超时或取消时关闭请求。模型流中途失败会反馈错误，避免重新发起可能计费的模型请求。
-
-应用可直接调用用户配置的服务，无后端部署依赖。API 凭据不进入对话请求或日志，使用 Keystore AES-256-GCM 加密后写入本机应用私有存储。应用禁用系统备份和明文 HTTP。屏幕共享通知可以停止前台服务，截图经系统保护机制后只在内存中短暂存在。
-
-0.4.0 在应用私有 `no_backup/machine-login.aes` 中保存模型配置、API 密钥、ChatGPT 账号令牌及设备标识。继续使用 `andmore.local.v1` 设备密钥。迁移时先加密写入、原子替换并回读校验，旧字段在成功后才移除。应用 ID 和签名不变时可以直接覆盖。文件绑定本机应用数据与 Keystore，卸载、清除数据、更换设备或签名后需重新配置。
-
-界面设计参考 Android 的 Material 3 顶栏、卡片和 Reply 布局，采用独立的草绿色配色、操作入口及卡片结构。[Material 3 in Compose](https://developer.android.com/develop/ui/compose/designsystems/material3) · [Material 3 顶栏](https://m3.material.io/components/app-bars/) · [Material 3 卡片](https://m3.material.io/components/cards/overview)
+[release]: https://github.com/mianbaodami-codeee/Andmore-Android/releases/tag/android-1.2.6-windows-1.2.2

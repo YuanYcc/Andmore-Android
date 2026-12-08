@@ -2,13 +2,11 @@ package ai.andmore.ui
 
 import ai.andmore.automation.AccessibilityStatus
 import ai.andmore.automation.validNotificationPackage
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Add
@@ -20,7 +18,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -32,26 +29,27 @@ internal data class AppChoice(val pkg: String, val title: String)
 @Composable
 internal fun ControlHeader(title: String, summary: String, icon: ImageVector) {
     val color = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(27.dp)
-    Column(
-        Modifier.fillMaxWidth().clip(shape)
-            .background(Brush.linearGradient(listOf(color.primaryContainer, color.secondaryContainer)))
-            .padding(21.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
-        Surface(shape = RoundedCornerShape(14.dp), color = color.primary, contentColor = color.onPrimary) {
-            Icon(icon, contentDescription = null, modifier = Modifier.padding(11.dp).size(23.dp))
+    val t = andmoreTokens
+    Column(Modifier.fillMaxWidth().padding(horizontal = t.space(3), vertical = t.space(8)),
+        verticalArrangement = Arrangement.spacedBy(t.space(9))) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space(8))) {
+            PrismMark(Modifier.size(18.dp))
+            Text("ANDMORE / 工作台", color = color.primary, style = MaterialTheme.typography.labelMedium)
         }
-        Text(title, color = color.onPrimaryContainer, style = MaterialTheme.typography.headlineMedium)
-        Text(summary, color = color.onPrimaryContainer, style = MaterialTheme.typography.bodyMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space(8))) {
+            Icon(icon, contentDescription = null, tint = color.primary, modifier = Modifier.size(23.dp))
+            Text(title, color = color.onBackground, style = MaterialTheme.typography.headlineMedium)
+        }
+        Text(summary, color = color.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        HorizontalDivider(color = color.outlineVariant)
     }
 }
 
 @Composable
 internal fun ControlSection(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(23.dp),
-        color = MaterialTheme.colorScheme.surface, border = CardDefaults.outlinedCardBorder()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    val t = andmoreTokens
+    Surface(modifier.fillMaxWidth(), shape = t.radius(), color = glassFill(), border = glassEdge()) {
+        Column(Modifier.padding(t.space(16)), verticalArrangement = Arrangement.spacedBy(t.space(9))) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             content()
         }
@@ -74,7 +72,7 @@ internal fun PanelToggle(title: String, checked: Boolean, enabled: Boolean = tru
 @Composable
 internal fun PanelLink(label: String, description: String?, enabled: Boolean = true, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick)
+        Modifier.fillMaxWidth().clip(andmoreTokens.radius(-6)).clickable(enabled = enabled, onClick = onClick)
             .heightIn(min = 52.dp).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -99,7 +97,7 @@ internal fun AccessibilityRow(access: AccessibilityStatus, open: () -> Unit) {
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Surface(shape = RoundedCornerShape(12.dp), color = c.surfaceContainerHigh) {
+        Surface(shape = andmoreTokens.radius(-6), color = c.surfaceContainerHigh) {
             Icon(Icons.Outlined.AccessibilityNew, null, Modifier.padding(8.dp).size(20.dp),
                 tint = if (access == AccessibilityStatus.READY) c.primary else c.onSurfaceVariant)
         }
@@ -138,7 +136,7 @@ internal fun AppSelectionSheet(
             Text(if (multiple) "选择通知来源" else "选择目标 App", style = MaterialTheme.typography.titleLarge)
             OutlinedTextField(query, { query = it.take(200) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 leadingIcon = { Icon(Icons.Outlined.Search, null) }, label = { Text("搜索名称或包名") },
-                shape = RoundedCornerShape(16.dp))
+                shape = andmoreTokens.radius(-2))
             if (canAdd) {
                 TextButton(onClick = { selected = selected + keyword; query = "" }) {
                     Icon(Icons.Outlined.Add, null)
@@ -160,7 +158,7 @@ internal fun AppSelectionSheet(
                         headlineContent = { Text(app.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { if (app.pkg != app.title) Text(app.pkg, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingContent = {
-                            Surface(shape = RoundedCornerShape(12.dp),
+                            Surface(shape = andmoreTokens.radius(-6),
                                 color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
                                 Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                                     Text(app.title.take(1), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -169,7 +167,7 @@ internal fun AppSelectionSheet(
                         },
                         trailingContent = { if (multiple) Checkbox(checked, onCheckedChange = null) else if (checked)
                             RadioButton(true, onClick = null) },
-                        modifier = Modifier.clip(RoundedCornerShape(14.dp)).then(row),
+                        modifier = Modifier.clip(andmoreTokens.radius(-4)).then(row),
                         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface)
                     )
                 }

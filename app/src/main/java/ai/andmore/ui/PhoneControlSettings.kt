@@ -19,7 +19,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.*
@@ -96,7 +95,7 @@ internal fun PhoneControlSettings(ui: UiState, vm: AndmoreViewModel, activity: M
         OutlinedTextField(goal, { goal = it.take(1000) }, label = { Text("本次任务") },
             placeholder = { Text("打开关于手机，告诉我 Android 版本") },
             enabled = !state.active, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5,
-            shape = RoundedCornerShape(16.dp))
+            shape = andmoreTokens.radius(-2))
         PanelLink(if (advanced) "收起本次授权" else "本次附加授权", null, !state.active) { advanced = !advanced }
         if (advanced) {
             PanelToggle("允许发送或提交", allowSend, !state.active) { allowSend = it }
@@ -201,7 +200,7 @@ private fun LocalControlCheck(vm: AndmoreViewModel, activity: MainActivity, clos
 
 @Composable
 private fun IssueCard(issue: ControlIssue, activity: MainActivity) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(Modifier.fillMaxWidth(), shape = andmoreTokens.radius(-3), color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Error ID ${issue.id}", style = MaterialTheme.typography.titleSmall)
             Text(issue.reason, style = MaterialTheme.typography.bodyMedium)

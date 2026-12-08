@@ -32,6 +32,31 @@ class Http(
     suspend fun get(url: String, vararg params: Pair<String, String?>, headers: Map<String, String> = emptyMap()): JsonObject =
         jsonObject(fetch("GET", endpoint(url, *params), headers = headers))
 
+    // 公开 GET 专用。认证请求仍禁止重定向，且不会把凭据带到其它地址。
+    internal suspend fun getPublicRedirects(url: String, vararg params: Pair<String, String?>,
+                                           allowedPath: (String) -> Boolean): JsonObject = repeatRead(true) {
+        val original = endpoint(url, *params)
+        var target = original
+        repeat(4) { hop ->
+            try {
+                return@repeatRead consume(request(target, "GET", null, emptyMap()), exactSuccess = true) { source ->
+                    if (source.request(MAX_RESPONSE + 1)) throw ServiceError("服务返回内容超过大小限制")
+                    jsonObject(source.readUtf8())
+                }
+            } catch (e: HttpStatus) {
+                if (e.code !in setOf(301, 302, 303, 307, 308)) throw e
+                val next = e.location?.let(target::resolve)
+                if (hop == 3 || next == null || next == target || !next.isHttps ||
+                    next.host != original.host || next.port != original.port ||
+                    next.username.isNotEmpty() || next.password.isNotEmpty() || !allowedPath(next.encodedPath)) {
+                    throw ServiceError("Steam 评价 HTTP ${e.code}：重定向未指向评价接口（${next?.encodedPath ?: "缺少目标"}）")
+                }
+                target = next
+            }
+        }
+        throw ServiceError("Steam 评价重定向次数过多")
+    }
+
     suspend fun post(url: String, body: JsonObject, headers: Map<String, String> = emptyMap(),
                      retry: Boolean = false): JsonObject =
         jsonObject(fetch("POST", endpoint(url), body, headers, retry))
@@ -72,18 +97,11 @@ class Http(
                        onHeaders: ((okhttp3.Headers) -> Unit)? = null, onEvent: (String) -> Unit) {
         // 流已经返回数据时不重放，避免重复显示或重复计费。
         consume(request(url, "POST", body, headers), onHeaders = onHeaders) { source ->
-            val lines = mutableListOf<String>()
-            fun flush() {
-                if (lines.isNotEmpty()) onEvent(lines.joinToString("\n"))
-                lines.clear()
-            }
+            val events = SseEventBuffer(MAX_RESPONSE, onEvent)
             while (!source.exhausted()) {
-                val line = source.readUtf8LineStrict(MAX_RESPONSE).trimEnd('\r')
-                if (line.isEmpty()) flush()
-                else if (line.startsWith("data:")) lines += line.substring(5).trimStart()
-                if (lines.sumOf { it.length } > MAX_RESPONSE) throw ServiceError("流式事件超过大小限制")
+                events.accept(source.readUtf8LineStrict(MAX_RESPONSE).trimEnd('\r'))
             }
-            flush()
+            events.flush()
         }
     }
 
@@ -94,7 +112,7 @@ class Http(
     }
 
     private suspend fun <T> consume(
-        request: Request, oauthErrors: Boolean = false, onHeaders: ((okhttp3.Headers) -> Unit)? = null,
+        request: Request, oauthErrors: Boolean = false, exactSuccess: Boolean = false, onHeaders: ((okhttp3.Headers) -> Unit)? = null,
         read: (BufferedSource) -> T
     ): T =
         suspendCancellableCoroutine { continuation ->
@@ -107,11 +125,11 @@ class Http(
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
                         try {
-                            if (!it.isSuccessful) {
+                            if (!it.isSuccessful || exactSuccess && it.code != 200) {
                                 val reason = if (oauthErrors) runCatching {
                                     jsonObject(it.peekBody(4_096).string()).str("error")
                                 }.getOrNull() else null
-                                throw HttpStatus(it.code, reason == "invalid_grant")
+                                throw HttpStatus(it.code, reason == "invalid_grant", it.header("Location"))
                             }
                             onHeaders?.invoke(it.headers)
                             val value = read(it.body?.source() ?: throw ServiceError("服务返回空响应"))
@@ -148,7 +166,7 @@ class Http(
     }
 }
 
-class HttpStatus(val code: Int, val invalidGrant: Boolean = false) : Exception()
+class HttpStatus(val code: Int, val invalidGrant: Boolean = false, val location: String? = null) : Exception()
 
 fun serviceMessage(e: Throwable): String = when (e) {
     is ServiceError -> e.message.orEmpty()

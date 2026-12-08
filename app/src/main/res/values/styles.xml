@@ -1,6 +1,8 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#EDF4FE</item>
+        <item name="android:windowSplashScreenBackground">#EDF4FE</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

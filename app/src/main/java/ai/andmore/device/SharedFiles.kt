@@ -2,15 +2,15 @@ package ai.andmore.device
 
 import ai.andmore.agent.ServiceError
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import java.util.ArrayDeque
 
 data class SharedFileEntry(val name: String, val directory: Boolean, val bytes: Long?)
 data class SharedFileListing(val path: String, val entries: List<SharedFileEntry>, val truncated: Boolean)
+data class FileHit(val path: String, val directory: Boolean, val bytes: Long?)
+data class FileSearch(val matches: List<FileHit>, val limited: Boolean, val searched: List<String> = emptyList())
 
 internal class SharedFiles(root: File) {
     private val root = root.canonicalFile
@@ -66,35 +66,84 @@ internal class SharedFiles(root: File) {
         throw ServiceError("同名文件过多，请换一个文件名")
     }
 
-    fun list(path: String, filter: String): SharedFileListing {
+    fun list(path: String, filter: String, limit: Int = 80, offset: Int = 0): SharedFileListing {
         val directory = resolve(path)
         if (!directory.isDirectory) throw ServiceError("目录不存在")
-        val limit = 80
-        val entries = Files.newDirectoryStream(directory.toPath()).use { children ->
-            children.asSequence().map { it.toFile() }
-                .filter { it.name.contains(filter.trim(), ignoreCase = true) }
-                .filter { !Files.isSymbolicLink(it.toPath()) && !(directory == root && it.name.equals("Android", true)) }
-                .take(limit + 1)
-                .map { file -> SharedFileEntry(file.name, file.isDirectory, if (file.isFile) file.length() else null) }
-                .toList()
-        }
-        return SharedFileListing(relative(directory).ifBlank { "/" }, entries.take(limit), entries.size > limit)
+        val entries = entries(directory).filterNot { directory == root && it.name.equals("Android", true) }
+            .filter { it.name.contains(filter.trim(), ignoreCase = true) }
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        return SharedFileListing(relative(directory).ifBlank { "/" }, entries.drop(offset).take(limit).map { file ->
+            SharedFileEntry(file.name, file.isDirectory, if (file.isFile) file.length() else null)
+        }, entries.size > offset + limit)
     }
 
-    fun readText(path: String): UserDocument {
+    private fun children(directory: File): List<File> = if (directory == root) {
+        val media = File(root, "Android/media")
+        entries(directory).filterNot { it.name.equals("Android", true) } + listOf(media).filter {
+            it.isDirectory && it.canonicalFile == it.absoluteFile
+        }
+    } else entries(directory)
+
+    private fun entries(directory: File) = Files.newDirectoryStream(directory.toPath()).use { paths ->
+        paths.asSequence().filterNot(Files::isSymbolicLink).map { it.toFile() }.toList()
+    }
+
+    fun search(query: String, path: String, extraMatch: (String) -> Boolean = { false },
+               allowRootSearch: Boolean = true, checkActive: () -> Unit = {}): FileSearch {
+        val term = query.trim()
+        if (term.isBlank() || '/' in term) throw ServiceError("请输入文件或目录名称")
+        val roots = if (path.isBlank() || !allowRootSearch && resolve(path) == root)
+            existingSearchRoots("Download", "Documents") else listOf(path)
+        return searchMatching(roots, checkActive) { it.name.contains(term, true) || extraMatch(it.name) }.let { result ->
+            result.copy(matches = result.matches.sortedByDescending { it.path.substringAfterLast('/').equals(term, true) })
+        }
+    }
+
+    fun existingSearchRoots(vararg paths: String): List<String> = paths.filter { path ->
+        runCatching { resolve(path).isDirectory }.getOrDefault(false)
+    }
+
+    fun searchMatching(paths: List<String>, checkActive: () -> Unit, matches: (File) -> Boolean): FileSearch {
+        val starts = paths.map(::resolve)
+        if (starts.any { !it.isDirectory }) throw ServiceError("搜索目录不存在")
+        val queue = ArrayDeque(starts)
+        val searched = starts.map { relative(it).ifBlank { "/" } }
+        val results = mutableListOf<FileHit>()
+        val deadline = System.nanoTime() + 5_000_000_000L
+        var scanned = 0
+        var limited = false
+        while (queue.isNotEmpty()) {
+            val entries = runCatching { children(queue.removeFirst()) }.getOrElse {
+                if (it !is java.io.IOException && it !is SecurityException) throw it
+                limited = true
+                emptyList()
+            }
+            for (entry in entries) {
+                checkActive()
+                if (++scanned > 24_000 || System.nanoTime() > deadline || results.size == 40)
+                    return FileSearch(results, true, searched)
+                val directory = entry.isDirectory
+                if (matches(entry)) results += FileHit(relative(entry), directory,
+                    if (directory) null else entry.length())
+                if (directory) queue.add(entry)
+            }
+        }
+        return FileSearch(results, limited, searched)
+    }
+
+    fun locate(path: String): FileHit {
+        val file = resolve(path)
+        if (!file.isDirectory && !file.isFile) throw ServiceError("该路径不存在或已不可访问")
+        return FileHit(relative(file).ifBlank { "/" }, file.isDirectory, file.length().takeIf { file.isFile })
+    }
+
+    fun forOpening(path: String): File = resolve(path).takeIf(File::isFile)
+        ?: throw ServiceError("文件不存在或已不可访问")
+
+    fun readText(path: String, offset: Int = 0, maxBytes: Int = defaultTextReadBytes): UserDocument {
         val file = resolve(path)
         if (!file.isFile) throw ServiceError("未找到指定文件")
-        val limit = 64 * 1024
-        val bytes = file.inputStream().use { it.readNBytes(limit + 1) }
-        if (bytes.size > limit) throw ServiceError("只读取 64 KB 以内的文本文件")
-        val text = try {
-            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
-        } catch (_: CharacterCodingException) {
-            throw ServiceError("只支持读取 UTF-8 文本文件")
-        }
-        if ('\u0000' in text) throw ServiceError("目标文件不是可读取的文本")
-        return UserDocument(file.name, text)
+        return file.inputStream().use { it.readTextPage(file.name, offset, file.length(), maxBytes, path = relative(file)) }
     }
 
     fun move(source: String, destination: String): String {
