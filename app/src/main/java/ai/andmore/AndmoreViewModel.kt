@@ -3,6 +3,7 @@ package ai.andmore
 import ai.andmore.agent.*
 import ai.andmore.auth.*
 import ai.andmore.automation.*
+import ai.andmore.bridge.*
 import ai.andmore.control.*
 import ai.andmore.device.*
 import ai.andmore.store.*
@@ -22,9 +23,12 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-data class Progress(val id: String, val label: String, val status: String, val error: String? = null)
-data class LinkConfirmation(val title: String, val url: String, val answer: (Boolean) -> Unit)
+data class Progress(val id: String, val label: String, val status: String, val error: String? = null,
+                    val files: List<String> = emptyList())
+data class LinkConfirmation(val title: String, val url: String, val localEdit: Boolean = false, val answer: (Boolean) -> Unit)
 data class PhoneConsent(val allowSend: Boolean, val allowVision: Boolean)
 data class PhoneControlConfirmation(
     val app: String, val pkg: String, val goal: String, val model: String, val answer: (PhoneConsent?) -> Unit
@@ -50,6 +54,9 @@ data class UiState(
     val streaming: String = "",
     val cards: List<ResultCard> = emptyList(),
     val attachment: Picture? = null,
+    val documents: List<ChatDocument> = emptyList(),
+    val loadingDocuments: Boolean = false,
+    val replyId: String? = null,
     val error: String? = null,
     val notice: String? = null,
     val link: LinkConfirmation? = null,
@@ -75,6 +82,11 @@ data class UiState(
     val modelReady get() = profileReady(profile)
     val chatGptModelName get() = chatGptModels.firstOrNull { it.id == chatGptAccount?.model }?.label
         ?: chatGptAccount?.model.orEmpty()
+    val reasoningChoices get() = reasoningOptions(profile.provider, profile.model,
+        if (profile.id == CHATGPT_PROFILE && chatGptModelOwner == chatGptAccount?.clientId)
+            chatGptModels.firstOrNull { it.id == profile.model }?.reasoning else profile.declaredReasoning)
+    val reasoning get() = (if (profile.id == CHATGPT_PROFILE) preferences.chatGptReasoning else profile.reasoning)
+        .takeIf { it in reasoningChoices } ?: ReasoningEffort.DEFAULT
 
     fun profileReady(profile: Profile) = if (profile.id == CHATGPT_PROFILE) {
         chatGptAccount?.planAllowed == true && profile.model.isNotBlank()
@@ -87,6 +99,7 @@ data class Plugin(val id: String, val title: String, val description: String, va
 
 internal fun UiState.switchTemporary(): UiState = if (busy) this else copy(
     privateMode = !privateMode,
+    attachment = null, documents = emptyList(), loadingDocuments = false,
     conversation = conversation.takeIf { it.turns.isEmpty() } ?: Conversation(),
     error = null,
     runningTools = emptyList(),
@@ -98,7 +111,8 @@ internal fun UiState.historyWith(conversation: Conversation): List<Conversation>
     val saved = conversation.copy(turns = conversation.turns.map { turn ->
         if (!turn.historyProtected) turn else turn.copy(
             text = if (turn.role == "user") "敏感输入已省略" else "敏感结果已省略",
-            cards = emptyList(), failure = null, historyProtected = false
+            cards = emptyList(), failure = null, historyProtected = false, attachmentNames = emptyList(),
+            toolReceipts = turn.toolReceipts.map { it.copy(error = null, files = emptyList()) }
         )
     })
     return listOf(saved) + history.filterNot { it.id == saved.id }
@@ -142,17 +156,27 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private var chatGptRefresh: Job? = null
     private val mutable = MutableStateFlow(UiState())
     val state = mutable.asStateFlow()
+    private val workspace = MutableStateFlow<WorkspaceTarget?>(null)
+    internal val workspaceTarget = workspace.asStateFlow()
+    internal fun openWorkspace(target: WorkspaceTarget? = WorkspaceTarget(WorkspaceTarget.Kind.FILE, "/")) {
+        workspace.value = target
+    }
+    private val relayRunning = MutableStateFlow<String?>(null)
+    internal val relayTask = relayRunning.asStateFlow()
     val projection = ProjectionService.state
     val automation = AutomationRuntime.state
     val automationTier = AutomationRuntime.activeTier
     private val phone = MutableStateFlow(PhoneControlStatus())
     val phoneControl = phone.asStateFlow()
+    private val skills = MutableStateFlow<List<PhoneSkill>>(emptyList())
+    internal val phoneSkills = skills.asStateFlow()
     private val issues = MutableStateFlow<List<ControlIssue>>(emptyList())
     val controlIssues = issues.asStateFlow()
     private val ui = Handler(Looper.getMainLooper())
     private val writes = Channel<() -> Unit>(Channel.UNLIMITED)
     private val foreground = MutableStateFlow(true)
     private var turnJob: Job? = null
+    private val turnExecution = Mutex()
     private val pendingHistoryTitles = mutableSetOf<String>()
     private var screenJob: Job? = null
     private var phoneJob: Job? = null
@@ -163,6 +187,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private var lastAccessibility: AccessibilityStatus? = null
     private var sequence = 0
     private var imageSequence = 0
+    private var documentSequence = 0
+    private var retainPartialReply: (() -> Unit)? = null
+    private var lastDocuments: Pair<String, List<ChatDocument>>? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -322,18 +349,45 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         writes.trySend { store.savePreferences(next) }
     }
 
-    fun saveProfile(profile: Profile, apiKey: String) {
+    fun saveProfile(profile: Profile, apiKey: String): Boolean {
+        val name = profile.name.trim()
+        if (name.isBlank()) { notice("请填写配置名称"); return false }
         if (profile.base.isNotBlank()) {
-            try { Http.endpoint(profile.base) } catch (e: Exception) { notice(serviceMessage(e)); return }
+            try { Http.endpoint(profile.base) } catch (e: Exception) { notice(serviceMessage(e)); return false }
         }
         val current = state.value.preferences
-        val next = current.copy(profiles = current.profiles.map { if (it.id == profile.id) profile else it }, active = profile.id)
+        if (current.profiles.any { it.id != profile.id && it.name.equals(name, true) }) {
+            notice("已有同名 API 配置，请换一个名称")
+            return false
+        }
+        val previous = current.profiles.firstOrNull { it.id == profile.id }
+        if (previous != null && "model.${profile.id}" in state.value.configured && apiKey.isBlank()
+            && !sameApiOrigin(previous.base, profile.base)) {
+            notice("更换 API 服务器时，请重新输入该服务器的 API Key")
+            return false
+        }
+        val saved = profile.copy(name = name)
+        val profiles = if (current.profiles.any { it.id == saved.id })
+            current.profiles.map { if (it.id == saved.id) saved else it } else current.profiles + saved
+        val next = current.copy(profiles = profiles, active = profile.id)
         val secret = "model.${profile.id}".takeIf { apiKey.isNotBlank() }
         mutable.update { it.copy(preferences = next) }
         writes.trySend {
             store.saveModelSettings(next, secret, apiKey)
             if (secret != null) mutable.update { it.copy(configured = it.configured + secret) }
             notice("已保存模型设置和本机登录文件")
+        }
+        return true
+    }
+
+    fun setReasoning(effort: ReasoningEffort) {
+        val selected = state.value
+        if (selected.busy || effort !in selected.reasoningChoices) return
+        updatePreferences { preferences ->
+            if (selected.profile.id == CHATGPT_PROFILE) preferences.copy(chatGptReasoning = effort)
+            else preferences.copy(profiles = preferences.profiles.map { profile ->
+                if (profile.id == selected.profile.id) profile.copy(reasoning = effort) else profile
+            })
         }
     }
 
@@ -395,6 +449,37 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun loadPhoneSkills() = viewModelScope.launch {
+        serviceAttempt { withContext(Dispatchers.IO) { store.phoneSkills() } }
+            .onSuccess { skills.value = it }.onFailure { notice(serviceMessage(it)) }
+    }
+
+    private suspend fun updatePhoneSkills(change: (List<PhoneSkill>) -> List<PhoneSkill>) =
+        serviceAttempt { withContext(Dispatchers.IO) { store.editPhoneSkills(change) } }
+            .onSuccess { skills.value = it }.onFailure { notice(serviceMessage(it)) }
+
+    internal fun editPhoneSkill(id: String, title: String, enabled: Boolean) = viewModelScope.launch {
+        updatePhoneSkills { items -> items.map { item ->
+            if (item.id == id) item.copy(title = title.trim().take(64).ifBlank { item.title }, enabled = enabled && item.canReplay)
+            else item
+        } }
+    }
+
+    internal fun deletePhoneSkill(id: String) = viewModelScope.launch {
+        updatePhoneSkills { items -> items.filterNot { it.id == id } }
+    }
+
+    internal fun replayPhoneSkill(activity: MainActivity, id: String) {
+        if (phoneJob?.isActive == true || phone.value.active) return
+        phoneJob = viewModelScope.launch {
+            val draft = skills.value.firstOrNull { it.id == id && it.enabled && it.canReplay } ?: return@launch
+            val target = availableControlTargets().firstOrNull { it.pkg == draft.pkg }
+            if (target == null) { notice("技能关联的应用已卸载"); return@launch }
+            executePhoneTask(activity, target, draft.title, PhoneConsent(false, false), "", fromChat = false,
+                replay = draft) { null }
+        }
+    }
+
     internal suspend fun runChatPhoneControl(activity: MainActivity, app: String, goal: String,
                                              config: ModelConfig, options: PhoneTaskOptions): ToolResult = withContext(Dispatchers.Main.immediate) {
         try {
@@ -438,7 +523,7 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun executePhoneTask(
         activity: MainActivity, target: ControlTarget, task: String, consent: PhoneConsent,
-        provider: String, fromChat: Boolean, configForTask: suspend () -> ModelConfig
+        provider: String, fromChat: Boolean, replay: PhoneSkill? = null, configForTask: suspend () -> ModelConfig?
     ): ToolResult = supervisorScope {
         if (phone.value.active) {
             val issue = recordControlIssue("busy", "另一个手机控制任务正在执行")
@@ -455,12 +540,12 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         var explanation: String? = null
         var originTaskId: Int? = null
         var controller: PhoneControl? = null
-        val memoryEnabled = state.value.preferences.memory
+        val memoryEnabled = state.value.preferences.memory && !state.value.privateMode && replay == null
         val experienceKey = if (memoryEnabled) phoneFingerprint(target.pkg + "\n" + task.trim()) else null
         var learned: PhoneExperience? = null
         suspend fun saveExperience(steps: List<LearnedPhoneStep>, timedOut: Boolean) {
             val key = experienceKey ?: return
-            if (!state.value.preferences.memory || steps.isEmpty() && !timedOut) return
+            if (!state.value.preferences.memory || state.value.privateMode || steps.isEmpty() && !timedOut) return
             withContext(Dispatchers.IO) {
                 runCatching { store.savePhoneExperience(PhoneExperience(key, System.currentTimeMillis(), steps, timedOut)) }
             }
@@ -472,8 +557,12 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             locked = AutomationRuntime.execution.tryLock()
             if (!locked) throw ControlFailure("busy", "重要消息任务正在使用手机，请稍后重试")
             val original = configForTask()
-            if (!original.ready) throw ControlFailure("model_config", "请先配置当前模型连接")
-            val config = original.copy(onUsage = { usage ->
+            if (replay == null && original?.ready != true) throw ControlFailure("model_config", "请先配置当前模型连接")
+            val version = withContext(Dispatchers.IO) {
+                context.packageManager.getPackageInfo(target.pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0)).longVersionCode
+            }
+            if (replay != null && version != replay.version) throw ControlFailure("skill_app_changed", "应用版本已变化，请重新学习技能")
+            val config = original?.copy(onUsage = { usage ->
                 original.onUsage(usage)
                 meter.record(usage)
             })
@@ -494,7 +583,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                     originTaskId = taskId
                     control.waitForTarget()
                     phone.update { it.copy(step = "正在检查 ${target.title}") }
-                    runPhoneAgent(models, control.tools(), config, task) { label, result ->
+                    if (replay != null) PhoneAgentOutcome(
+                        control.replay(replay) { label -> phone.update { it.copy(step = label) } }, null, null
+                    ) else runPhoneAgent(models, control.tools(), checkNotNull(config), task) { label, result ->
                         phone.update { it.copy(step = if (result == null) label else if (result.error == null)
                             "$label · 完成" else "$label · 遇到问题") }
                     }
@@ -517,6 +608,12 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
                 throw ControlFailure("task_incomplete", "未确认目标应用已完成任务")
             }
             saveExperience(control.learnedSteps(), timedOut = false)
+            val steps = control.skillSteps()
+            if (replay != null) updatePhoneSkills { items -> items.map { if (it.id == replay.id) it.copy(lastResult = evidence) else it } }
+            else if (memoryEnabled && !state.value.privateMode && state.value.preferences.memory && steps.isNotEmpty()) {
+                val draft = PhoneSkill(id, "${target.title} 操作草稿", target.title, target.pkg, version, System.currentTimeMillis(), steps)
+                updatePhoneSkills { items -> listOf(draft) + items.filterNot { it.pkg == draft.pkg && it.enabled.not() && it.steps == steps } }
+            }
             phone.update { it.copy(step = "已完成", answer = evidence, usage = meter.summary()) }
             ToolResult("Android 无障碍", obj("device_task" to true, "verified_result" to evidence, "app" to target.title),
                 sensitive = true, live = false)
@@ -528,6 +625,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             if (controller?.loadTimedOut == true) saveExperience(learned?.steps.orEmpty(), timedOut = true)
             val issue = lastIssue.takeIf { stage == "task_incomplete" } ?: recordControlIssue(stage, serviceMessage(e))
             val reason = explanation?.trim()?.takeIf(String::isNotBlank) ?: issue.reason
+            if (replay != null) updatePhoneSkills { items -> items.map { item ->
+                if (item.id == replay.id) item.copy(lastResult = "$reason（Error ID ${issue.id}）") else item
+            } }
             phone.update { it.copy(step = if (stage == "stopped") "已停止" else "任务未完成", answer = reason,
                 usage = meter.summary(), failure = incompleteLine(task), issue = issue) }
             failedPhoneResult(reason, issue)
@@ -567,12 +667,82 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun newChat() = select(null)
+
+    internal suspend fun bridgeConnection() = withContext(Dispatchers.IO) {
+        store.bridgeConnection().let { if (it.base.isBlank()) it.copy(base = BuildConfig.ACCOUNT_SERVER_URL) else it }
+    }
+
+    internal suspend fun saveBridgeConnection(connection: BridgeConnection) = withContext(Dispatchers.IO) {
+        store.saveBridgeConnection(connection)
+    }
+
+    internal fun acceptBridgeTask(task: BridgeTask, connection: BridgeConnection, device: DeviceActions,
+                                  scopes: Set<BridgeScope>) {
+        val selected = state.value
+        if (selected.busy || phone.value.active || relayRunning.value != null) {
+            notice("请先结束本机正在执行的任务")
+            return
+        }
+        if (!selected.modelReady) { notice(missingModel(selected)); return }
+        val relay = runCatching { DeviceBridge(connection) }.getOrElse { notice(serviceMessage(it)); return }
+        relayRunning.value = task.id
+        viewModelScope.launch {
+            var claimed = false
+            try {
+                val config = model(selected)
+                val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
+                val accepted = relay.transition(task.id, "accept")
+                claimed = true
+                val text = StringBuilder()
+                val catalog = Toolset(device, ServiceConfig(selected.preferences, credentials), config, models, http,
+                    phoneRequest = accepted.prompt).tools()
+                // 跨设备任务使用独立上下文，设备专属工具由本机的本次授权范围决定。
+                val allowed = relayTools + scopes.flatMap { it.tools }
+                val tools = catalog.filter { it.name in allowed }
+                val failures = mutableMapOf<String, String>()
+                var incomplete = false
+                withTimeout(if (scopes.isEmpty()) 120_000 else 240_000) {
+                    Agent(tools, models, "本次是接收设备本人确认的跨设备任务。按当前开放的能力处理，无法完成时请如实说明。")
+                        .reply(config, listOf(Message("user", accepted.prompt)), emptyList(),
+                            { if (text.length < 8000) text.append(it.take(8000 - text.length)) }, { _, label, result ->
+                                if (result?.error != null) failures[label] = result.error
+                                else if (result != null) failures.remove(label)
+                                if (result?.data?.bool("incomplete") == true) incomplete = true
+                            })
+                }
+                val answer = text.toString().trim()
+                val failure = if (incomplete) "本机 Agent 未能完成任务"
+                    else failures.entries.firstOrNull { answer.isBlank() || it.key !in workspaceLookupLabels }?.value
+                if (answer.isBlank() || (failure != null)) throw ServiceError(failure ?: "模型没有返回可读回复")
+                relay.transition(task.id, "done", answer)
+                notice("跨设备任务已完成")
+            } catch (e: Exception) {
+                val message = if (e is TimeoutCancellationException) "Android 任务达到执行时限" else serviceMessage(e)
+                if (claimed) withContext(NonCancellable) {
+                    runCatching { relay.transition(task.id, "failed", message) }
+                }
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                notice(message)
+            } finally { relayRunning.value = null }
+        }
+    }
+
+    internal fun importConversation(conversation: Conversation) {
+        if (state.value.busy) { notice("请先结束当前对话"); return }
+        val history = state.value.historyWith(conversation)
+        mutable.update { it.copy(history = history) }
+        writes.trySend { store.saveConversations(history) }
+        select(conversation)
+        notice("对话已导入")
+    }
     fun select(conversation: Conversation?) {
         cancelTurn()
         imageSequence++
+        documentSequence++
+        if (conversation?.id != lastDocuments?.first) lastDocuments = null
         val current = conversation?.let { saved -> state.value.history.firstOrNull { it.id == saved.id } }
         mutable.update { it.copy(conversation = current ?: Conversation(), privateMode = false,
-            attachment = null, error = null, runningTools = emptyList(), cards = emptyList()) }
+            attachment = null, documents = emptyList(), loadingDocuments = false, error = null, runningTools = emptyList(), cards = emptyList()) }
         current?.let { generateHistoryTitle(it.id) }
     }
 
@@ -629,6 +799,10 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleTemporary() {
+        if (state.value.busy) return
+        ++imageSequence
+        ++documentSequence
+        lastDocuments = null
         mutable.update(UiState::switchTemporary)
     }
 
@@ -644,6 +818,26 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
             result.onSuccess { pic -> mutable.update { it.copy(attachment = pic) } }
                 .onFailure { notice("图片无法读取，请选择常见格式的本地图片") }
         }
+    }
+
+    fun attachDocuments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val request = ++documentSequence
+        mutable.update { it.copy(loadingDocuments = true) }
+        viewModelScope.launch {
+            val snapshot = state.value
+            val result = serviceAttempt { withContext(Dispatchers.IO) {
+                readChatDocuments(context.contentResolver, uris, chatDocumentLimit(snapshot.profile.model))
+            } }
+            if (request != documentSequence) return@launch
+            mutable.update { it.copy(loadingDocuments = false) }
+            result.onSuccess { files -> mutable.update { it.copy(documents = files) } }
+                .onFailure { notice(serviceMessage(it)) }
+        }
+    }
+
+    fun detachDocument(document: ChatDocument) {
+        mutable.update { it.copy(documents = it.documents - document) }
     }
 
     private fun image(uri: Uri): Picture {
@@ -777,9 +971,9 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun apiConfig(profile: Profile, base: String, typedKey: String): ModelConfig {
         val address = base.trim()
         val key = typedKey.trim().ifBlank {
-            if (profile.base.trimEnd('/') != address.trimEnd('/'))
-                throw ServiceError("测试新的 API 地址时，请输入该地址对应的 API Key")
-            secretSnapshot(listOf("model.${profile.id}"))["model.${profile.id}"].orEmpty()
+            if (!sameApiOrigin(profile.base, address))
+                throw ServiceError("测试新的 API 服务器时，请输入该服务器对应的 API Key")
+            modelSecret(profile.id, address)
         }
         if (key.isBlank()) throw ServiceError("先输入或保存 API Key")
         return ModelConfig(profile.provider, address, key, profile.model, requestUsage = profile.streamUsage)
@@ -819,10 +1013,20 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         if (profile.id == CHATGPT_PROFILE) {
             val id = state.chatGptAccount?.takeIf { it.planAllowed }?.clientId
                 ?: throw ServiceError("当前 ChatGPT 账号尚未授权套餐调用")
-            return ModelConfig(CHATGPT_NAME, CHATGPT_API, "", profile.model) { chatGptAccounts.accessToken(id) }
+            return ModelConfig(CHATGPT_NAME, CHATGPT_API, "", profile.model, reasoning = state.reasoning) { chatGptAccounts.accessToken(id) }
         }
-        val key = secretSnapshot(listOf("model.${profile.id}"))["model.${profile.id}"].orEmpty()
-        return ModelConfig(profile.provider, profile.base, key, profile.model, requestUsage = profile.streamUsage)
+        val key = modelSecret(profile.id, profile.base)
+        if (key.isBlank()) throw ServiceError("当前 API 地址没有保存的密钥，请检查模型设置")
+        return ModelConfig(profile.provider, profile.base, key, profile.model, requestUsage = profile.streamUsage, reasoning = state.reasoning)
+    }
+
+    private suspend fun modelSecret(profileId: String, address: String): String {
+        val ready = CompletableDeferred<String>()
+        writes.send {
+            runCatching { store.modelSecret(profileId, address) }
+                .onSuccess { ready.complete(it) }.onFailure { ready.completeExceptionally(it) }
+        }
+        return ready.await()
     }
 
     private suspend fun secretSnapshot(ids: List<String>): Map<String, String> {
@@ -834,25 +1038,41 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         return ready.await()
     }
 
-    fun send(text: String, device: DeviceActions) {
-        val previous = state.value
-        if (phone.value.active) { notice("请先结束手机控制任务"); return }
-        if (!previous.loaded || previous.busy || text.isBlank() && previous.attachment == null) return
-        if (!previous.modelReady) {
-            notice(missingModel(previous))
-            return
+    fun send(text: String, device: DeviceActions): Boolean {
+        val selected = state.value
+        if (relayRunning.value != null) { notice("本机正在执行跨设备任务"); return false }
+        if (phoneJob?.isActive == true) { notice("请先结束独立的手机控制任务"); return false }
+        if (!selected.loaded || selected.loadingDocuments ||
+            text.isBlank() && selected.attachment == null && selected.documents.isEmpty()) return false
+        if (!selected.modelReady) { notice(missingModel(selected)); return false }
+        val documents = selected.documents.ifEmpty {
+            lastDocuments?.takeIf { it.first == selected.conversation.id }?.second.orEmpty()
         }
+        if (documents.sumOf { it.bytes } > chatDocumentLimit(selected.profile.model)) {
+            notice("当前模型的附件容量较小，请更换模型或切换到新对话后选择较小的文件")
+            return false
+        }
+        if (selected.busy) cancelTurn()
+        val previous = state.value
         ++imageSequence
-        val input = text.trim().ifBlank { "请说明这张图片中可见的内容" }.take(8_000)
+        val input = text.trim().ifBlank {
+            if (previous.documents.isNotEmpty()) "请阅读并概述本次上传的文件" else "请说明这张图片中可见的内容"
+        }.take(8_000)
         val attachment = previous.attachment
-        val protectedInput = attachment != null || looksSensitive(input)
+        val protectHistory = previous.preferences.maskSensitiveHistory
+        val protectedInput = protectHistory && (attachment != null || previous.documents.isNotEmpty() || looksSensitive(input))
         val latest = previous.conversation.copy(turns = previous.conversation.turns +
-            Turn(role = "user", text = input, historyProtected = protectedInput),
+            Turn(role = "user", text = input, historyProtected = protectedInput,
+                attachmentNames = previous.documents.map { it.name }),
             updated = System.currentTimeMillis())
-        mutable.update { it.copy(conversation = latest, busy = true, runningTools = emptyList(), streaming = "",
-            cards = emptyList(), attachment = null, error = null) }
+        val replyId = java.util.UUID.randomUUID().toString()
+        val history = previous.historyWith(latest)
+        mutable.update { it.copy(conversation = latest, history = history, busy = true, replyId = replyId,
+            runningTools = emptyList(), streaming = "", cards = emptyList(), attachment = null, documents = emptyList(), error = null) }
+        if (!previous.privateMode) writes.trySend { store.saveConversations(history) }
+        if (documents.isNotEmpty()) lastDocuments = latest.id to documents
         val token = ++sequence
-        val answer = StringBuilder()
+        val answer = ReplyBuffer()
         val allCards = linkedMapOf<String, ResultCard>()
         val meter = UsageMeter()
         val failures = linkedMapOf<String, String>()
@@ -860,103 +1080,121 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
         var deviceResult: ToolResult? = null
         var otherToolUsed = false
         val priorTurns = previous.conversation.turns.takeLast(18).dropWhile { it.role != "user" }
-        // 后续回复可能复述仍在当前模型上下文里的敏感正文。
-        var protectReply = protectedInput || priorTurns.any { it.historyProtected }
+        // 后续回复可能复述当前模型上下文里的敏感正文或附件。
+        var protectReply = protectedInput || protectHistory && (documents.isNotEmpty() || priorTurns.any { it.historyProtected })
+        retainPartialReply = {
+            val streamed = answer.close()
+            val verified = deviceResult?.data?.str("verified_result").orEmpty()
+            finishTurn(streamed.ifBlank { verified }, allCards.values.toList(), meter.summary(), null, protectReply,
+                deviceResult?.data?.str("error_id"), stopped = true)
+        }
         turnProvider = previous.profile.provider
         turnJob = viewModelScope.launch {
-            try {
-                val prefs = previous.preferences
-                val config = model(previous).copy(onUsage = meter::record)
-                val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
-                val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http, phoneRequest = input)
-                val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
-                    if (prefs.recall && !previous.privateMode && !protectReply)
-                        recall(input, previous.history, previous.conversation.id) else emptyList() else emptyList()
-                val messages = priorTurns.map { Message(it.role, it.text) } + Message("user", input, attachment)
-                Agent(toolset.tools(), models).reply(config, messages, memory, { fragment ->
-                    ui.post {
-                        if (token == sequence) {
-                            answer.append(fragment)
-                            mutable.update { it.copy(streaming = answer.toString()) }
+            turnExecution.withLock {
+                try {
+                    val prefs = previous.preferences
+                    val config = model(previous).copy(onUsage = meter::record)
+                    val credentials = secretSnapshot(plugins.flatMap { p -> p.keys.map { it.first } })
+                    val toolset = Toolset(device, ServiceConfig(prefs, credentials), config, models, http, phoneRequest = input, allowTextEdits = true)
+                    val memory = if (prefs.memory) previous.memories.map { "${it.category}：${it.text}" } +
+                        if (prefs.recall && !previous.privateMode && !protectReply)
+                            recall(input, previous.history, previous.conversation.id) else emptyList() else emptyList()
+                    val messages = priorTurns.filterNot { it.stopped && it.text.isBlank() }.map { Message(it.role, it.text) } +
+                        Message("user", documentPrompt(input, documents), attachment)
+                    Agent(toolset.tools(), models).reply(config, messages, memory, { fragment ->
+                        // 网络回调先存入线程安全缓冲区，点击停止时也能取到尚未绘制的分片。
+                        if (answer.append(fragment)) ui.post {
+                            if (token == sequence && state.value.busy)
+                                mutable.update { it.copy(streaming = answer.snapshot()) }
                         }
+                    }, { id, label, result ->
+                        if (label == phoneAppToolLabel && result != null) deviceResult = result
+                        else if (label != phoneAppToolLabel && label != "记录未完成任务") otherToolUsed = true
+                        if (result?.data?.bool("incomplete") == true)
+                            explicitlyIncomplete = result.data.str("task")
+                        if (result?.error != null) failures[label] = result.error
+                        else if (result != null) failures.remove(label)
+                        if (protectHistory && (label in sensitiveHistoryTools || result?.sensitive == true && label !in historyReceiptTools))
+                            protectReply = true
+                        result?.cards.orEmpty().take(18).forEach { card ->
+                            val key = card.identityKey()
+                            if (allCards.size < 40 || key in allCards) allCards[key] = card
+                        }
+                        val files = result?.let { output ->
+                            val paths = output.cards.filter { it.kind == Kind.FILE }.map { it.localTarget?.resource ?: it.title }
+                            val path = output.data.str("path").ifBlank { output.data.str("name") }
+                            (paths + listOf(path).filter { it.isNotBlank() && label in fileReceiptTools }).distinct().take(6).map { it.take(200) }
+                        }.orEmpty()
+                        val progress = Progress(id, label, if (result == null) "running" else if (result.error == null)
+                            "done" else "error", result?.error, files)
+                        mutable.update { s ->
+                            val values = s.runningTools.toMutableList()
+                            val index = values.indexOfFirst { it.id == id }
+                            if (index >= 0) values[index] = progress else values.add(progress)
+                            s.copy(runningTools = values.takeLast(22), cards = allCards.values.toList())
+                        }
+                    }, stopWhen = { result -> result.data.bool("fatal_phone") == true && !otherToolUsed })
+                    if (token == sequence) {
+                        val streamed = answer.close()
+                        val verified = deviceResult?.data?.str("verified_result").orEmpty()
+                        val failed = explicitlyIncomplete ?: input.takeIf {
+                            failures.keys.any { label -> label !in workspaceLookupLabels } ||
+                                streamed.isBlank() && allCards.isEmpty() && verified.isBlank()
+                        }
+                        val failure = failed?.let(::incompleteLine)
+                        val deviceText = verified.ifBlank { deviceResult?.error.orEmpty() }
+                        val textResult = if (!otherToolUsed && deviceText.isNotBlank()) deviceText else
+                            streamed.ifBlank { failures.values.joinToString("\n").ifBlank { deviceText } }
+                        finishTurn(textResult, allCards.values.toList(), meter.summary(), failure, protectReply, deviceResult?.data?.str("error_id"))
+                        if (!previous.privateMode && failure == null) generateHistoryTitle(latest.id, config.copy(reasoning = ReasoningEffort.DEFAULT))
                     }
-                }, { id, label, result ->
-                    if (label == phoneAppToolLabel && result != null) deviceResult = result
-                    else if (label != phoneAppToolLabel && label != "记录未完成任务") otherToolUsed = true
-                    if (result?.data?.bool("incomplete") == true)
-                        explicitlyIncomplete = result.data.str("task")
-                    if (result?.error != null) failures[label] = result.error
-                    else if (result != null) failures.remove(label)
-                    if (label in sensitiveHistoryTools || result?.sensitive == true && label !in historyReceiptTools)
-                        protectReply = true
-                    result?.cards.orEmpty().take(18).forEach { card ->
-                        val key = "${card.kind}:${card.url}:${card.title}"
-                        if (allCards.size < 40 || key in allCards) allCards[key] = card
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (token == sequence) {
+                        val streamed = answer.close()
+                        val verified = deviceResult?.data?.str("verified_result").orEmpty()
+                        val deviceText = verified.ifBlank { deviceResult?.error.orEmpty() }
+                        val done = verified.isNotBlank() && !otherToolUsed && failures.isEmpty()
+                        val textResult = if (!otherToolUsed && deviceText.isNotBlank()) deviceText else
+                            listOf(streamed, deviceText, serviceMessage(e)).filter(String::isNotBlank).joinToString("\n\n")
+                        finishTurn(textResult, allCards.values.toList(), meter.summary(), incompleteLine(input).takeUnless { done },
+                            protectReply, deviceResult?.data?.str("error_id"))
                     }
-                    val progress = Progress(id, label, if (result == null) "running" else if (result.error == null)
-                        "done" else "error", result?.error)
-                    mutable.update { s ->
-                        val values = s.runningTools.toMutableList()
-                        val index = values.indexOfFirst { it.id == id }
-                        if (index >= 0) values[index] = progress else values.add(progress)
-                        s.copy(runningTools = values.takeLast(22), cards = allCards.values.toList())
-                    }
-                }, stopWhen = { result -> result.data.bool("fatal_phone") == true && !otherToolUsed })
-                // 网络回调提供的分片已经在主队列排队，合并后再保存。
-                yield()
-                if (token == sequence) {
-                    val verified = deviceResult?.data?.str("verified_result").orEmpty()
-                    val failed = explicitlyIncomplete ?: input.takeIf {
-                        failures.isNotEmpty() || answer.isBlank() && allCards.isEmpty() && verified.isBlank()
-                    }
-                    val failure = failed?.let(::incompleteLine)
-                    val deviceText = verified.ifBlank { deviceResult?.error.orEmpty() }
-                    val textResult = if (!otherToolUsed && deviceText.isNotBlank()) deviceText else
-                        answer.toString().ifBlank { failures.values.joinToString("\n").ifBlank { deviceText } }
-                    finishTurn(textResult, allCards.values.toList(), meter.summary(), failure, protectReply, deviceResult?.data?.str("error_id"))
-                    if (!previous.privateMode && failure == null) generateHistoryTitle(latest.id, config)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                yield()
-                if (token == sequence) {
-                    val verified = deviceResult?.data?.str("verified_result").orEmpty()
-                    val deviceText = verified.ifBlank { deviceResult?.error.orEmpty() }
-                    val done = verified.isNotBlank() && !otherToolUsed && failures.isEmpty()
-                    val textResult = if (!otherToolUsed && deviceText.isNotBlank()) deviceText else
-                        listOf(answer.toString().trim(), deviceText, serviceMessage(e)).filter(String::isNotBlank).joinToString("\n\n")
-                    finishTurn(textResult, allCards.values.toList(), meter.summary(), incompleteLine(input).takeUnless { done },
-                        protectReply, deviceResult?.data?.str("error_id"))
                 }
             }
         }
+        return true
     }
 
     private fun finishTurn(answer: String, cards: List<ResultCard>, usage: UsageSummary?, failure: String?,
-                           protectReply: Boolean, errorId: String? = null) {
+                           protectReply: Boolean, errorId: String? = null, stopped: Boolean = false) {
+        retainPartialReply = null
         val s = state.value
         val value = s.conversation.copy(turns = s.conversation.turns +
-            Turn(role = "assistant", text = answer.ifBlank { if (cards.isNotEmpty()) "查询结果见下方卡片" else "模型未返回可读回复" },
+            Turn(id = checkNotNull(s.replyId), role = "assistant", text = if (stopped) answer else
+                answer.ifBlank { if (cards.isNotEmpty()) "查询结果见下方卡片" else "模型未返回可读回复" }, stopped = stopped,
                 cards = cards, usage = usage, failure = failure, errorId = errorId?.takeIf(String::isNotBlank),
-                historyProtected = protectReply || looksSensitive(answer)),
+                historyProtected = protectReply || s.preferences.maskSensitiveHistory && looksSensitive(answer),
+                toolReceipts = s.runningTools.takeLast(22).map { ToolReceipt(it.label, if (stopped && it.status == "running") "stopped" else it.status, it.error?.take(250), it.files) }),
             updated = System.currentTimeMillis())
         val history = s.historyWith(value)
         mutable.update { it.copy(conversation = value, history = history,
-            busy = false, streaming = "", cards = emptyList(), error = null,
-            runningTools = if (failure == null) it.runningTools else emptyList()) }
+            busy = false, replyId = null, streaming = "", cards = emptyList(), error = null, runningTools = emptyList()) }
         if (!s.privateMode) writes.trySend { store.saveConversations(history) }
     }
 
     fun cancelTurn() {
         sequence++
+        retainPartialReply?.invoke()
         turnJob?.cancel()
-        mutable.update { it.copy(busy = false, streaming = "", cards = emptyList(), runningTools = emptyList(), link = null, phonePrompt = null) }
+        turnJob = null
+        mutable.update { it.copy(link = null, phonePrompt = null) }
     }
 
     fun stopReply() {
-        if (phone.value.active && turnJob?.isActive == true) stopPhoneControl()
-        else cancelTurn()
+        if (phone.value.active) stopPhoneControl()
+        cancelTurn()
     }
 
     fun analyzeScreen(activity: MainActivity, continuous: Boolean, question: String) {
@@ -1042,7 +1280,11 @@ class AndmoreViewModel(app: Application) : AndroidViewModel(app) {
     ).containsMatchIn(text)
 
     private companion object {
+        val relayTools = setOf("get_local_time", "search_steam_games", "get_game_details", "search_live_streams", "search_videos",
+            "web_search", "search_douyin_videos", "search_wechat_articles", "report_task_incomplete")
         val historyReceiptTools = setOf("保存 TXT 文件", "移动共享文件")
+        val workspaceLookupLabels = setOf("搜索本机文件", "列出共享文件", "查询本机应用", "定位已安装应用")
+        val fileReceiptTools = historyReceiptTools + setOf("读取共享文本", "读取用户选择的文本文件", "后台下载文件", "查询后台下载")
         val sensitiveHistoryTools = setOf(phoneAppToolLabel, "查询 Gmail 邮件", "请求微信分享", "读取用户选择的文本文件", "列出共享文件", "读取共享文本", "获取手机定位", "查询附近地点", "查询附近餐饮", "规划路线", "请求授权截图",
             "分析已授权画面", "查询附近生活服务", "读取已关联游戏库", "读取商家详情")
     }

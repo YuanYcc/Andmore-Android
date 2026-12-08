@@ -6,18 +6,18 @@ import ai.andmore.agent.serviceAttempt
 import ai.andmore.auth.CHATGPT_PROFILE
 import ai.andmore.auth.ModelChoice
 import ai.andmore.agent.serviceMessage
+import ai.andmore.device.textReadMiB
+import ai.andmore.device.textReadOptionsMiB
 import ai.andmore.store.Memory
 import ai.andmore.store.Profile
 import ai.andmore.tools.SearchProvider
 import ai.andmore.tools.searchAddress
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,17 +34,21 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-private val sections = linkedMapOf("models" to "模型", "control" to "手机控制", "plugins" to "插件", "memory" to "记忆", "permissions" to "权限", "automation" to "自动任务")
-private val rounded = RoundedCornerShape(20.dp)
+private val sections = linkedMapOf("models" to "模型", "appearance" to "外观", "control" to "手机控制", "plugins" to "插件",
+    "devices" to "设备连接", "memory" to "记忆", "permissions" to "权限", "automation" to "自动任务", "skills" to "技能", "linux" to "Linux")
 
 @Composable
 fun SettingsScreen(section: String, state: UiState, vm: AndmoreViewModel, activity: MainActivity,
-                   navigate: (String) -> Unit, close: () -> Unit) {
+                   navigate: (String) -> Unit, close: () -> Unit, appearance: @Composable () -> Unit) {
+    val tokens = andmoreTokens
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.widthIn(max = 850.dp).fillMaxWidth().height(58.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回对话") }
-            Text("设置", style = MaterialTheme.typography.titleLarge)
+            Column {
+                Text("ANDMORE / 控制台", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text("设置", style = MaterialTheme.typography.titleLarge)
+            }
         }
         Row(Modifier.widthIn(max = 850.dp).fillMaxWidth().padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -54,14 +58,18 @@ fun SettingsScreen(section: String, state: UiState, vm: AndmoreViewModel, activi
         }
         key(section) {
             Column(Modifier.widthIn(max = 850.dp).fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp).padding(top = 13.dp, bottom = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                .padding(horizontal = tokens.space(18)).padding(top = tokens.space(13), bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(tokens.space(13))) {
                 when (section) {
                     "models" -> ModelSettings(state, vm, activity)
+                    "appearance" -> appearance()
                     "control" -> PhoneControlSettings(state, vm, activity)
+                    "skills" -> PhoneSkillSettings(vm, activity)
+                    "linux" -> LocalLinuxSettings(activity)
+                    "devices" -> DeviceBridgeSettings(vm, activity)
                     "plugins" -> PluginSettings(state, vm, activity)
                     "memory" -> MemorySettings(state, vm)
-                    "permissions" -> PermissionSettings(state, activity)
+                    "permissions" -> PermissionSettings(state, vm, activity)
                     "automation" -> AutomationSettingsScreen(state, vm, activity)
                 }
             }
@@ -77,6 +85,8 @@ private fun ModelSettings(state: UiState, vm: AndmoreViewModel, activity: MainAc
         mutableStateOf(if (subscription) state.preferences.profiles.firstOrNull(state::profileReady)?.id
             ?: state.preferences.profiles.first().id else profile.id)
     }
+    var draftId by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftProvider by rememberSaveable { mutableStateOf("compatible") }
     Text("模型连接", style = MaterialTheme.typography.headlineMedium)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(subscription, { vm.updatePreferences { it.copy(active = CHATGPT_PROFILE) } },
@@ -89,23 +99,30 @@ private fun ModelSettings(state: UiState, vm: AndmoreViewModel, activity: MainAc
     } else {
         Text("选择 API 服务和模型。图片和屏幕分析需要视觉模型。",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             state.preferences.profiles.forEach { apiProfile ->
-                FilterChip(apiProfile.id == profile.id, {
+                FilterChip(draftId == null && apiProfile.id == profile.id, {
+                    draftId = null
                     lastApi = apiProfile.id
                     vm.updatePreferences { p -> p.copy(active = apiProfile.id) }
                 }, { Text(apiProfile.name) })
             }
+            AssistChip(onClick = { draftId = java.util.UUID.randomUUID().toString() }, label = { Text("＋ 新增 API 配置") })
         }
-        key(profile.id) { ProfileForm(profile, "model.${profile.id}" in state.configured, vm) }
-    }
-    Text("外观", style = MaterialTheme.typography.titleMedium)
-    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        listOf("系统", "浅色", "深色").forEach { theme ->
-            FilterChip(state.preferences.theme == theme, onClick = { vm.updatePreferences { it.copy(theme = theme) } },
-                label = { Text(theme) })
+        val creating = draftId
+        if (creating == null) key(profile.id) { ProfileForm(profile, "model.${profile.id}" in state.configured, vm) }
+        else {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ai.andmore.store.Preferences.defaultProfiles.forEach { template ->
+                    FilterChip(draftProvider == template.id, { draftProvider = template.id }, { Text(template.name) })
+                }
+            }
+            val draft = ai.andmore.store.Preferences.defaultProfiles.first { it.id == draftProvider }.copy(id = creating, name = "")
+            key(creating, draftProvider) { ProfileForm(draft, false, vm) { draftId = null; lastApi = creating } }
+            TextButton(onClick = { draftId = null }) { Text("取消新增") }
         }
     }
+
 }
 
 @Composable
@@ -222,7 +239,8 @@ internal fun ModelPicker(options: List<ModelChoice>, selected: String, enabled: 
 }
 
 @Composable
-private fun ProfileForm(profile: Profile, hasKey: Boolean, vm: AndmoreViewModel) {
+private fun ProfileForm(profile: Profile, hasKey: Boolean, vm: AndmoreViewModel, onSaved: () -> Unit = {}) {
+    var name by rememberSaveable(profile.id, profile.name) { mutableStateOf(profile.name) }
     var base by rememberSaveable(profile.id) { mutableStateOf(profile.base) }
     var model by rememberSaveable(profile.id) { mutableStateOf(profile.model) }
     var apiKey by remember { mutableStateOf("") }
@@ -234,6 +252,7 @@ private fun ProfileForm(profile: Profile, hasKey: Boolean, vm: AndmoreViewModel)
     val scope = rememberCoroutineScope()
     SectionBox {
         StatusText(if (hasKey && profile.base.isNotBlank() && profile.model.isNotBlank()) "已配置" else "未配置")
+        OutlinedTextField(name, { name = it.take(42) }, label = { Text("配置名称") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(base, { base = it; available = emptyList() }, label = { Text("API Base URL") }, modifier = Modifier.fillMaxWidth(),
             enabled = !loading, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
         OutlinedTextField(model, { model = it }, label = { Text("模型名称") }, modifier = Modifier.fillMaxWidth(),
@@ -279,10 +298,16 @@ private fun ProfileForm(profile: Profile, hasKey: Boolean, vm: AndmoreViewModel)
         }
         probeResult?.let { StatusText(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !loading && base.isNotBlank() && model.isNotBlank(), onClick = {
-                vm.saveProfile(profile.copy(base = base.trim(), model = model.trim(), streamUsage = streamUsage), apiKey)
-                apiKey = ""
-            }) { Text("保存模型") }
+            Button(enabled = !loading && name.isNotBlank() && base.isNotBlank() && model.isNotBlank(), onClick = {
+                val catalogChoice = available.firstOrNull { it.id == model.trim() }
+                val unchanged = base.trim() == profile.base && model.trim() == profile.model && apiKey.isBlank()
+                val declared = if (catalogChoice != null) catalogChoice.reasoning else profile.declaredReasoning.takeIf { unchanged }
+                if (vm.saveProfile(profile.copy(name = name, base = base.trim(), model = model.trim(),
+                        streamUsage = streamUsage, declaredReasoning = declared), apiKey)) {
+                    apiKey = ""
+                    onSaved()
+                }
+            }) { Text("保存配置") }
             if (hasKey) TextButton(onClick = { remove = true }) { Text("清除密钥") }
         }
     }
@@ -454,6 +479,9 @@ private fun MemorySettings(state: UiState, vm: AndmoreViewModel) {
     var delete by remember { mutableStateOf<Memory?>(null) }
     Text("本地记忆", style = MaterialTheme.typography.headlineMedium)
     SectionBox {
+        ToggleRow("隐藏敏感对话记录", "开启后，新对话中识别到的敏感文字会在保存时隐藏。关闭时保留正文，可重开和复制。",
+            state.preferences.maskSensitiveHistory) { vm.updatePreferences { prefs -> prefs.copy(maskSensitiveHistory = it) } }
+        HorizontalDivider()
         ToggleRow("在对话中使用记忆", "开启时会把你保存的偏好发给当前模型。", state.preferences.memory) {
             vm.updatePreferences { prefs -> prefs.copy(memory = it) }
         }
@@ -503,7 +531,7 @@ private fun MemorySettings(state: UiState, vm: AndmoreViewModel) {
 }
 
 @Composable
-private fun PermissionSettings(state: UiState, activity: MainActivity) {
+private fun PermissionSettings(state: UiState, vm: AndmoreViewModel, activity: MainActivity) {
     Text("手机权限", style = MaterialTheme.typography.headlineMedium)
     SectionBox {
         Text("定位", style = MaterialTheme.typography.titleMedium)
@@ -532,6 +560,14 @@ private fun PermissionSettings(state: UiState, activity: MainActivity) {
         OutlinedButton(onClick = activity::manageSharedFiles) {
             Text(if (state.sharedFilesAllowed) "管理文件权限" else "授权管理所有文件")
         }
+        Text("单次文本读取上限", style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            textReadOptionsMiB.forEach { limit ->
+                FilterChip(selected = textReadMiB(state.preferences.fileReadMiB) == limit,
+                    onClick = { vm.updatePreferences { it.copy(fileReadMiB = limit) } },
+                    label = { Text("$limit MiB") })
+            }
+        }
     }
     TextButton(onClick = activity::openSettings) { Text("打开 Android 应用权限设置") }
 }
@@ -548,10 +584,10 @@ private fun ToggleRow(title: String, detail: String, checked: Boolean, enabled: 
 }
 
 @Composable
-private fun SectionBox(content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = rounded, color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+internal fun SectionBox(content: @Composable ColumnScope.() -> Unit) {
+    val t = andmoreTokens
+    Surface(Modifier.fillMaxWidth(), shape = t.radius(), color = glassFill(), border = glassEdge()) {
+        Column(Modifier.padding(t.space(15)), verticalArrangement = Arrangement.spacedBy(t.space(8)), content = content)
     }
 }
 

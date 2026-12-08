@@ -379,7 +379,7 @@ private suspend fun automationModel(context: Context, settings: AutomationSettin
     }
     val profile = services.store.preferences().profiles.firstOrNull { it.id == settings.profileId }
         ?: throw ServiceError("自动任务的 API 配置已删除")
-    val key = services.store.secret("model.${profile.id}")
+    val key = services.store.modelSecret(profile.id, profile.base)
     if (key.isBlank() || profile.base.isBlank())
         throw ServiceError("自动任务模型的地址或密钥未配置，请在自动任务中选择已配置的模型连接")
     return ModelConfig(profile.provider, profile.base, key, model, requestUsage = profile.streamUsage, onUsage = meter::record)

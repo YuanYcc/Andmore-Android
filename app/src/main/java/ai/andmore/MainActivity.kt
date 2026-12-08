@@ -17,7 +17,6 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.provider.Settings
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
@@ -26,22 +25,27 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
 
 class MainActivity : ComponentActivity(), DeviceActions {
     private val vm by viewModels<AndmoreViewModel>()
     private val phone by lazy { PhoneLocation(this) }
+    internal val workspace by lazy { AndroidWorkspace(applicationContext) }
+    internal val linux get() = AppServices.of(this).linux
+    private val workspaceControl by lazy { AndroidWorkspaceControl(::revealWorkspaceTarget) }
     private var pendingLocation: CompletableDeferred<Boolean>? = null
     private var pendingScreen: CompletableDeferred<Boolean>? = null
     private var pendingLink: CompletableDeferred<Boolean>? = null
     private var pendingDocument: CompletableDeferred<Uri?>? = null
+    private var selectedText: Pair<String, Uri>? = null
     private var continuousRequested = false
     private var projectionStarting = false
 
@@ -273,12 +277,9 @@ class MainActivity : ComponentActivity(), DeviceActions {
     override suspend fun controlPhoneApp(app: String, task: String, model: ModelConfig, options: PhoneTaskOptions): ToolResult =
         vm.runChatPhoneControl(this, app, task, model, options)
 
-    private suspend fun <T> withSharedFiles(operation: SharedFiles.() -> T): T = withContext(Dispatchers.IO) {
-        if (!Environment.isExternalStorageManager())
-            throw ServiceError("请先在 Andmore 的「设置 → 手机权限 → 管理所有文件」授权")
+    internal suspend fun <T> withSharedFiles(operation: SharedFiles.() -> T): T = withContext(Dispatchers.IO) {
         try {
-            @Suppress("DEPRECATION")
-            SharedFiles(Environment.getExternalStorageDirectory()).operation()
+            workspace.sharedFiles().operation()
         } catch (_: SecurityException) {
             throw ServiceError("系统拒绝访问该文件，请检查文件权限")
         } catch (_: java.io.IOException) {
@@ -292,14 +293,84 @@ class MainActivity : ComponentActivity(), DeviceActions {
     override suspend fun listSharedFiles(path: String, filter: String): SharedFileListing =
         withSharedFiles { list(path, filter) }
 
-    override suspend fun readSharedText(path: String): UserDocument =
-        withSharedFiles { readText(path) }
+    override suspend fun readSharedText(path: String, offset: Int, maxBytes: Int): UserDocument =
+        withSharedFiles { readText(path, offset, maxBytes) }
+
+    override suspend fun editSharedText(path: String, before: String, after: String): Pair<String, String> {
+        val plan = withSharedFiles { smallTextEdit().plan(path, before, after) }
+        confirmExternal("确认修改本机文件", plan.preview, localEdit = true) { "confirmed" }
+        return plan.path to withSharedFiles { smallTextEdit().apply(plan) }
+    }
 
     override suspend fun moveSharedFile(source: String, destination: String): String =
         withSharedFiles { move(source, destination) }
 
-    override suspend fun readUserDocument(): UserDocument {
-        val picked = withContext(Dispatchers.Main.immediate) {
+    override suspend fun findSharedFiles(query: String, root: String): FileSearch {
+        val caller = currentCoroutineContext()
+        return withSharedFiles {
+            val matcher = NameMatcher(query.trim())
+            search(query, root, { matcher.score(it) >= 84 }, allowRootSearch = false) { caller.ensureActive() }
+        }
+    }
+
+    override suspend fun locateSharedFile(path: String): FileHit = withSharedFiles { locate(path) }
+
+    override suspend fun installedApp(name: String): InstalledApp = workspace.app(name)
+
+    override suspend fun findDeviceApps(query: String, includeUsage: Boolean, scanArtifacts: Boolean): AppLookup =
+        workspace.findApps(query, includeUsage, scanArtifacts)
+
+    override suspend fun showLocalTarget(target: WorkspaceTarget): Boolean = workspaceControl.reveal(target)
+
+    private suspend fun revealWorkspaceTarget(target: WorkspaceTarget): Boolean {
+        val verified = when (target.kind) {
+            WorkspaceTarget.Kind.FILE -> locateSharedFile(target.resource).path
+            WorkspaceTarget.Kind.APP -> installedApp(target.resource).pkg
+        }
+        return withContext(Dispatchers.Main.immediate) {
+            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@withContext false
+            vm.openWorkspace(target.copy(resource = verified))
+            true
+        }
+    }
+
+    override suspend fun queueDownload(url: String, path: String): BackgroundDownload = workspace.download(url, path)
+
+    override suspend fun downloadStatus(id: Long): BackgroundDownload = workspace.downloads(id).singleOrNull()
+        ?: throw ServiceError("找不到 Andmore 的这笔下载")
+
+    override suspend fun runLinux(operation: String): String = linux.agent(operation)
+
+    internal suspend fun openSharedFile(path: String) {
+        val file = withSharedFiles { forOpening(path) }
+        val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
+            ?: "application/octet-stream"
+        openLocalUri(FileProvider.getUriForFile(this, "$packageName.files", file), type)
+    }
+
+    internal fun openDownload(id: Long) {
+        val uri = workspace.downloadUri(id) ?: throw ServiceError("下载尚未完成或文件已经移除")
+        openLocalUri(uri, contentResolver.getType(uri) ?: "application/octet-stream")
+    }
+
+    private fun openLocalUri(uri: Uri, type: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (_: ActivityNotFoundException) { throw ServiceError("没有可用于打开此文件的应用") }
+    }
+
+    internal fun showAppSettings(pkg: String) {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null)))
+    }
+
+    internal fun openAppUsageAccess() = openSystemSetting(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+
+    override suspend fun readUserDocument(offset: Int, reference: String?, maxBytes: Int): UserDocument {
+        val (access, picked) = withContext(Dispatchers.Main.immediate) {
+            if (reference != null) return@withContext selectedText?.takeIf { it.first == reference }
+                ?: throw ServiceError("文件授权已失效，请重新选择")
+            if (offset != 0) throw ServiceError("请先选择要读取的文件")
             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
                 throw ServiceError("请先返回 Andmore AI 选择要交给模型的文本文件")
             if (pendingDocument?.isActive == true) throw ServiceError("正在等待文件选择")
@@ -308,7 +379,8 @@ class MainActivity : ComponentActivity(), DeviceActions {
             try {
                 vm.notice("请在系统文件选择器选取允许发送给模型的 UTF-8 文本文件")
                 documentLauncher.launch(arrayOf("text/*", "application/json"))
-                withTimeoutOrNull(55_000) { waiter.await() } ?: throw ServiceError("未选择文件")
+                val uri = withTimeoutOrNull(55_000) { waiter.await() } ?: throw ServiceError("未选择文件")
+                (java.util.UUID.randomUUID().toString() to uri).also { selectedText = it }
             } catch (_: ActivityNotFoundException) {
                 throw ServiceError("此设备没有可用的文件选择器")
             } finally {
@@ -318,32 +390,32 @@ class MainActivity : ComponentActivity(), DeviceActions {
         }
         return withContext(Dispatchers.IO) {
             if (picked.scheme != "content") throw ServiceError("文件选择器未返回受授权的文件")
-            val name = contentResolver.query(picked, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0)?.take(180) else null } ?: "用户选择的文件"
-            val limit = 64 * 1024
-            val bytes = contentResolver.openInputStream(picked)?.use { it.readNBytes(limit + 1) }
+            val info = contentResolver.query(picked, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { row ->
+                    if (!row.moveToFirst()) return@use null
+                    val display = row.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }
+                        ?.let { row.getString(it)?.take(180) }
+                    val size = row.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !row.isNull(it) }
+                        ?.let { row.getLong(it).takeIf { size -> size >= 0 } }
+                    display to size
+                }
+            val name = info?.first ?: "用户选择的文件"
+            contentResolver.openInputStream(picked)?.use { it.readTextPage(name, offset, info?.second, maxBytes, reference = access) }
                 ?: throw ServiceError("无法打开所选文件")
-            if (bytes.size > limit) throw ServiceError("只读取 64 KB 以内的文本文件")
-            val text = try {
-                Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
-            } catch (_: java.nio.charset.CharacterCodingException) {
-                throw ServiceError("请选择 UTF-8 编码的文本文件")
-            }
-            if ('\u0000' in text) throw ServiceError("所选文件不是可读取的文本")
-            UserDocument(name, text)
         }
     }
 
-    private suspend fun confirmExternal(title: String, details: String, action: () -> String): String =
+    private suspend fun confirmExternal(title: String, details: String, localEdit: Boolean = false, action: () -> String): String =
         withContext(Dispatchers.Main.immediate) {
             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
                 throw ServiceError("返回 Andmore AI 后可确认外部操作")
+            if (pendingLink != null) throw ServiceError("请先确认当前弹窗")
             val waiter = CompletableDeferred<Boolean>()
             pendingLink = waiter
-            vm.askLink(LinkConfirmation(title, details) { waiter.complete(it) })
+            vm.askLink(LinkConfirmation(title, details, localEdit) { waiter.complete(it) })
             try {
-                if (withTimeoutOrNull(48_000) { waiter.await() } != true) throw ServiceError("用户未确认外部操作")
+                if (withTimeoutOrNull(48_000) { waiter.await() } != true)
+                    throw ServiceError(if (localEdit) "用户未确认修改，文件未写入" else "用户未确认外部操作")
                 action()
             } finally {
                 pendingLink = null
