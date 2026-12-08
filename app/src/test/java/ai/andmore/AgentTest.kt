@@ -2,6 +2,7 @@ package ai.andmore
 
 import ai.andmore.agent.*
 import ai.andmore.device.*
+import ai.andmore.linux.linuxToolError
 import ai.andmore.store.Preferences
 import ai.andmore.tools.*
 import kotlinx.coroutines.*
@@ -14,6 +15,63 @@ import java.time.LocalTime
 class AgentTest {
     private val config = ModelConfig("OpenAI", "https://example.test/v1", "LOCAL_TEST_CREDENTIAL", "test")
     private val empty = obj("type" to "object", "properties" to obj())
+
+    @Test
+    fun reasoningUsesDeclaredLevelsAndNativeGeminiValues() {
+        val official = reasoningOptions("OpenAI", "gpt-6.1-sol")
+        assertEquals(listOf(null, "low", "medium", "high", "xhigh", "max"), official.map { it.wire })
+        val declared = declaredReasoning(jsonObject("""{"supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}]}"""))
+        assertEquals(listOf(null, "low", "ultra"), reasoningOptions("ChatGPT", "provider-alias", declared).map { it.wire })
+        assertEquals(0, geminiThinking("gemini-2.5-flash", ReasoningEffort.NONE)?.int("thinkingBudget"))
+        assertEquals("MINIMAL", geminiThinking("gemini-3.6-flash", ReasoningEffort.MINIMAL)?.str("thinkingLevel"))
+        assertNull(geminiThinking("gemini-3.6-flash", ReasoningEffort.ULTRA))
+    }
+
+    @Test
+    fun linuxToolErrorKeepsOriginalPackageFailureAboveSummary() {
+        val output = "ERROR: git: unable to write /usr/bin/git\n" +
+            "Installing other packages\n".repeat(56) + "1 error, 27.6 MiB in 38 packages"
+        val error = linuxToolError(1, output)
+        assertTrue(error.contains("ERROR: git: unable to write /usr/bin/git"))
+        assertTrue(error.contains("1 error, 27.6 MiB in 38 packages"))
+    }
+
+    @Test
+    fun fileReadsUseReportedContextAndShareRemainingSpace() = runTest {
+        val caps = mutableListOf<Int>()
+        val reports = mutableListOf<UsageEvent>()
+        val tool = Tool("read_shared_text", "读文件", "读取 UTF-8", empty, emptySet(), "test", serial = true) {
+            val cap = it.fileReadLimit(defaultTextReadBytes)
+            caps += cap
+            ToolResult("test")
+        }
+        val models = object : Models {
+            override fun session(config: ModelConfig, system: String, messages: List<Message>, tools: List<Tool>) =
+                object : ModelSession {
+                    var turn = 0
+                    override suspend fun next(onText: (String) -> Unit): List<FunctionCall> = when (turn++) {
+                        0 -> {
+                            config.onUsage(UsageEvent(config.model, TokenUsage(90_000, 100)))
+                            listOf(FunctionCall("1", tool.name, obj()), FunctionCall("2", tool.name, obj()))
+                        }
+                        1 -> {
+                            config.onUsage(UsageEvent(config.model, TokenUsage(100_000, 100)))
+                            listOf(FunctionCall("3", tool.name, obj()))
+                        }
+                        else -> emptyList()
+                    }
+                    override fun returnResults(results: List<Pair<FunctionCall, ToolResult>>) {
+                        if (turn == 2) assertEquals(fileReadBudgetExhausted, results.single().second.error)
+                    }
+                }
+        }
+        Agent(listOf(tool), models).reply(config.copy(model = "gpt-4o", onUsage = { reports += it }),
+            emptyList(), emptyList(), {}, { _, _, _ -> })
+        assertEquals(2, caps.size)
+        assertEquals(9_455, caps[0])
+        assertTrue(caps[1] in 9_455..18_910)
+        assertEquals(2, reports.size)
+    }
 
     @Test
     fun executesParallelFunctionsThenUsesResultsForNextStep() = runTest {
@@ -86,7 +144,7 @@ class AgentTest {
                 }
         }
         val tools = Toolset(device, ServiceConfig(Preferences(), emptyMap()), config, model, Http()).tools()
-        assertEquals(29, tools.size)
+        assertEquals(36, tools.size)
         assertEquals(tools.size, tools.map { it.name }.distinct().size)
         assertTrue(tools.all { it.description.isNotBlank() && it.source.isNotBlank() && it.timeoutMs > 0 })
         Agent(tools, model).reply(config, listOf(Message("user", "请求权限")), emptyList(), {}, { _, _, _ -> })

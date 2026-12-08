@@ -55,7 +55,7 @@ data class ChatGptIdentity(
     val planAllowed: Boolean, val model: String
 )
 
-data class ModelChoice(val id: String, val label: String)
+data class ModelChoice(val id: String, val label: String, val reasoning: List<ReasoningEffort>? = null)
 
 internal data class OAuthAttempt(val state: String = randomText(), val nonce: String = randomText(), val verifier: String = randomText()) {
     val challenge get() = urlEncoder.encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
@@ -140,7 +140,7 @@ class ChatGptAuthorization(private val http: Http) {
             val model = it.fields()
             val id = model.str("slug")
             if (model.str("visibility") != "list" || id.isBlank()) null
-            else ModelChoice(id, model.str("display_name").ifBlank { id })
+            else ModelChoice(id, model.str("display_name").ifBlank { id }, declaredReasoning(model))
         }.distinctBy { it.id }
     }
 
