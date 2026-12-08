@@ -8,8 +8,10 @@
 
 | 客户端 | 已发布版本 | 系统要求 |
 | --- | --- | --- |
-| Android | 1.2.6 APK | Android 13 或以上 |
-| Windows | 1.2.2 x64 安装包 | Windows 10/11 x64，Microsoft Edge WebView2 Runtime |
+| Android | [1.2.6 APK](https://raw.githubusercontent.com/mianbaodami-codeee/Andmore-Android/0bc540cfddc4f717de1dff4a37ac3e2ec5dd4036/AndmoreAI-1.2.6-Android.apk) | Android 13 或以上 |
+| Windows | [1.2.2 x64 安装包](https://raw.githubusercontent.com/mianbaodami-codeee/Andmore-Android/0bc540cfddc4f717de1dff4a37ac3e2ec5dd4036/AndmoreAI-1.2.2-Setup-x64.exe) | Windows 10/11 x64，Microsoft Edge WebView2 Runtime |
+
+[SHA-256 校验文件](https://raw.githubusercontent.com/mianbaodami-codeee/Andmore-Android/0bc540cfddc4f717de1dff4a37ac3e2ec5dd4036/SHA256SUMS-android-1.2.6-windows-1.2.2.txt) · [固定对应源码](https://github.com/mianbaodami-codeee/Andmore-Android/tree/94c3d301102b60768f5ae64dcdaa297cb318e3fd)。
 
 请使用[发布页][release]上的安装包与 SHA-256 校验文件。Android 覆盖升级需应用 ID 和签名证书一致才能保留本地数据。更换安装来源前先备份重要对话；不要为了安装不同签名的 APK 直接卸载旧版。CI 产物是调试或测试包，不替代正式发布包。
 

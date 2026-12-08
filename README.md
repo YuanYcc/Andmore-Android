@@ -8,8 +8,10 @@ Inspired by projects such as DSH Go, Andmore focuses on letting people use devic
 
 | Client | Published version | Requirements |
 | --- | --- | --- |
-| Android | 1.2.6 APK | Android 13+ |
-| Windows | 1.2.2 x64 installer | Windows 10/11 x64, Microsoft Edge WebView2 Runtime |
+| Android | [1.2.6 APK](https://raw.githubusercontent.com/mianbaodami-codeee/Andmore-Android/0bc540cfddc4f717de1dff4a37ac3e2ec5dd4036/AndmoreAI-1.2.6-Android.apk) | Android 13+ |
+| Windows | [1.2.2 x64 installer](https://raw.githubusercontent.com/mianbaodami-codeee/Andmore-Android/0bc540cfddc4f717de1dff4a37ac3e2ec5dd4036/AndmoreAI-1.2.2-Setup-x64.exe) | Windows 10/11 x64, Microsoft Edge WebView2 Runtime |
+
+[Download checksums](https://raw.githubusercontent.com/mianbaodami-codeee/Andmore-Android/0bc540cfddc4f717de1dff4a37ac3e2ec5dd4036/SHA256SUMS-android-1.2.6-windows-1.2.2.txt) · [Corresponding stable source](https://github.com/mianbaodami-codeee/Andmore-Android/tree/94c3d301102b60768f5ae64dcdaa297cb318e3fd).
 
 Use the installers and SHA-256 file on the [published release][release]. Android can preserve local data on in-place upgrade only if the app ID and signing certificate match. Back up any important conversations before changing installations; do not uninstall just to install a differently signed APK. CI downloads are debug/test artifacts, not substitutes for a published installer.
 
