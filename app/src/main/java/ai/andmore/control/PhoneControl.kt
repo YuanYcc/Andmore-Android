@@ -49,7 +49,7 @@ internal class PhoneControl(
     private val allowSend: Boolean,
     private val allowVision: Boolean,
     private val models: Models,
-    private val model: ModelConfig,
+    private val model: ModelConfig?,
     private val learned: PhoneExperience? = null,
     private val issue: suspend (String, String) -> ControlIssue
 ) {
@@ -61,6 +61,8 @@ internal class PhoneControl(
     private var latest: Snapshot? = null
     private var nextId = 1
     private val observed = mutableListOf<LearnedPhoneStep>()
+    private val skill = mutableListOf<SkillStep>()
+    private var skillOverflow = false
     var loadTimedOut = false
         private set
 
@@ -69,6 +71,9 @@ internal class PhoneControl(
     }
 
     fun learnedSteps(): List<LearnedPhoneStep> = observed.distinctBy { it.page to it.node }.take(5)
+
+    fun skillSteps(): List<SkillStep> = skill.toList() + if (skillOverflow)
+        listOf(SkillStep("limit", "", "")) else emptyList()
 
     private fun service(): ConversationAccessibility {
         if (!phoneInteractive(context)) throw ControlFailure("locked", "请保持手机解锁并亮屏")
@@ -118,14 +123,16 @@ internal class PhoneControl(
         if (ref.node.isEditable) "editable:" + ref.node.hintText?.toString().orEmpty() else ref.label)
 
     private suspend fun readPage(timeout: Long = 9_000, launching: Boolean = false,
-                                 before: Snapshot? = null, quickWait: Long = 0, expected: String = ""): Snapshot {
+                                 before: Snapshot? = null, quickWait: Long = 0, expected: String = "",
+                                 expectedPage: String? = null): Snapshot {
         requireAwake()
         val started = SystemClock.elapsedRealtime()
         val ready = awaitPhonePage(timeout) {
             val sample = try { samplePage() } catch (e: ControlFailure) {
                 if (e.stage == "window_unavailable" || launching && e.stage == "target_changed") null else throw e
             }
-            sample?.takeIf { expected.isBlank() || it.nodes.any { row -> row.label.equals(expected, ignoreCase = true) } }
+            sample?.takeIf { expectedPage == null || it.page == expectedPage }
+                ?.takeIf { expected.isBlank() || it.nodes.any { row -> row.label.equals(expected, ignoreCase = true) } }
                 ?.takeIf { before == null || it.window != before.window || it.appearance != before.appearance ||
                 SystemClock.elapsedRealtime() - started >= quickWait }?.let { "${it.window}:${it.appearance}" to it }
         }
@@ -157,7 +164,8 @@ internal class PhoneControl(
             }))
     }
 
-    private suspend fun afterAction(before: Snapshot, action: String, id: Int? = null, expected: String = ""): ToolResult {
+    private suspend fun afterAction(before: Snapshot, action: String, id: Int? = null, expected: String = "",
+                                    wanted: Boolean? = null, direction: String? = null): ToolResult {
         latest = null
         val ref = id?.let { before.nodes.getOrNull(it - before.firstId) }
         val key = ref?.let(::nodeKey)
@@ -168,7 +176,59 @@ internal class PhoneControl(
             observed += LearnedPhoneStep(before.page, key, action,
                 (SystemClock.elapsedRealtime() - start).coerceAtMost(9_000))
         }
+        rememberSkill(before, page, action, ref, wanted, direction)
         return result(obj("action" to action, "page" to pageData(page)))
+    }
+
+    private fun rememberSkill(before: Snapshot, after: Snapshot, action: String, ref: Ref?, wanted: Boolean? = null,
+                              direction: String? = null) {
+        if (skill.size >= 20) { skillOverflow = true; return }
+        val key = ref?.let(::nodeKey)
+        val replayable = when (action) {
+            "click" -> ref != null && before.page != after.page && knownSkillNavigation(target.pkg, ref.label)
+            "toggle" -> wanted != null && after.nodes.singleOrNull { nodeKey(it) == key }?.checked == wanted
+            "scroll" -> direction in setOf("up", "down") && before.page != after.page
+            else -> false
+        }
+        skill += SkillStep(action, before.page, after.page, key, wanted, direction, replayable)
+    }
+
+    suspend fun replay(draft: PhoneSkill, onStep: (String) -> Unit): String {
+        if (!draft.canReplay || !draft.enabled || draft.pkg != target.pkg)
+            throw ControlFailure("skill_disabled", "该技能未启用或没有可回放的步骤")
+        var page = readPage()
+        draft.steps.forEachIndexed { i, step ->
+            onStep("已验证页面 · ${i + 1}/${draft.steps.size}")
+            val (window, snapshot) = current()
+            if (page.page != step.before || page != snapshot)
+                throw ControlFailure("skill_page_changed", "第 ${i + 1} 步页面与草稿不符，已停止回放")
+            val id = step.node?.let { key -> page.nodes.indices.singleOrNull { nodeKey(page.nodes[it]) == key }
+                ?.plus(page.firstId) ?: throw ControlFailure("skill_node_changed", "第 ${i + 1} 步控件缺失或不唯一") }
+            val node = id?.let { reference(it, page) }
+            val wanted = step.checked
+            val direction = step.direction
+            latest = null
+            when (step.action) {
+                "click" -> {
+                    val verified = node?.takeIf { knownSkillNavigation(target.pkg, label(it)) }
+                        ?: throw ControlFailure("skill_node_changed", "草稿导航项无法核对")
+                    click(verified)
+                }
+                "toggle" -> {
+                    val actual = node?.let(::checked)
+                    if (node == null || wanted == null || actual == null)
+                        throw ControlFailure("skill_node_changed", "草稿开关当前状态无法读取")
+                    if (actual != wanted) click(node)
+                }
+                "scroll" -> scroll(window, node, direction.takeIf { it in setOf("up", "down") }
+                    ?: throw ControlFailure("skill_node_changed", "草稿滚动方向无效"))
+                else -> throw ControlFailure("skill_disabled", "草稿有需要重新交给 Agent 的步骤")
+            }
+            page = readPage(before = snapshot, quickWait = 650, expectedPage = step.after)
+            if (wanted != null && page.nodes.singleOrNull { nodeKey(it) == step.node }?.checked != wanted)
+                throw ControlFailure("skill_verify", "第 ${i + 1} 步开关最终状态与草稿不符")
+        }
+        return "已回放并核对 ${draft.steps.size} 个界面步骤"
     }
 
     private fun current(): Pair<Window, Snapshot> {
@@ -259,7 +319,7 @@ internal class PhoneControl(
             current()
             picture
         }
-        return result(obj("observation" to analyzePicture(models, model, picture, question).take(4500)))
+        return result(obj("observation" to analyzePicture(models, checkNotNull(model), picture, question).take(4500)))
     }
 
     private fun result(data: JsonObject) = ToolResult("Android 无障碍", data, live = false, sensitive = true)
@@ -313,8 +373,11 @@ internal class PhoneControl(
                     val before = checked(node) ?: throw ControlFailure("toggle", "系统未提供此控件的开关状态")
                     latest = null
                     if (before != wanted) click(node)
-                    val updated = if (before == wanted) result(obj("action" to "toggle", "page" to pageData(readPage())))
-                        else afterAction(snapshot, "toggle", args.int("id"))
+                    val updated = if (before == wanted) {
+                        val page = readPage()
+                        rememberSkill(snapshot, page, "toggle", snapshot.nodes[checkNotNull(args.int("id")) - snapshot.firstId], wanted)
+                        result(obj("action" to "toggle", "page" to pageData(page)))
+                    } else afterAction(snapshot, "toggle", args.int("id"), wanted = wanted)
                     updated.copy(data = JsonObject(updated.data + ("changed" to kotlinx.serialization.json.JsonPrimitive(before != wanted))))
                 }
             },
@@ -335,7 +398,7 @@ internal class PhoneControl(
                     val node = args.int("id")?.let { reference(it, snapshot) }
                     latest = null
                     scroll(window, node, args.str("direction"))
-                    afterAction(snapshot, "scroll", args.int("id"))
+                    afterAction(snapshot, "scroll", args.int("id"), direction = args.str("direction"))
                 }
             },
             mobileTool("back_phone", "应用内返回", "在已确认的目标前台窗口执行一次返回。") {

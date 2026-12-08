@@ -1,6 +1,9 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -19,6 +22,9 @@
         <package android:name="com.autonavi.minimap" />
         <package android:name="com.scee.psxandroid" />
         <package android:name="com.microsoft.xboxone.smartglass" />
+        <package android:name="com.tencent.tmgp.dfm" />
+        <package android:name="ctrip.android.view" />
+        <package android:name="ctrip.english" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -40,6 +46,10 @@
         </activity>
         <activity android:name=".automation.PhoneWakeActivity" android:exported="false"
             android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_file_paths" />
+        </provider>
         <receiver android:name=".control.PhoneStopReceiver" android:exported="false" />
         <service android:name=".automation.MessageNotifications" android:exported="false"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:label="Andmore 重要消息">
